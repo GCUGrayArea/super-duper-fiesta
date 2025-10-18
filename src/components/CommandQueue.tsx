@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
-import { collection, onSnapshot, orderBy, query } from 'firebase/firestore';
+import { useEffect, useMemo, useState } from 'react';
+import { collection, onSnapshot, orderBy, query, where } from 'firebase/firestore';
 import { db } from '../firebase/config';
+import { calculateUserColor } from '../utils/colorHash';
 
 interface QueuedCommand {
   id: string;
@@ -18,7 +19,8 @@ export function CommandQueue({ canvasId }: { canvasId: string }) {
 
   useEffect(() => {
     const ref = collection(db, `commandQueue/${canvasId}/commands`);
-    const q = query(ref, orderBy('timestamp', 'asc'));
+    // Only show queued and executing; newest last for natural bottom-up processing
+    const q = query(ref, where('status', 'in', ['queued', 'executing']), orderBy('timestamp', 'asc'));
     const unsub = onSnapshot(q, (snap) => {
       const items: QueuedCommand[] = snap.docs.map(d => ({ id: d.id, ...(d.data() as any) }));
       setQueue(items);
@@ -26,25 +28,48 @@ export function CommandQueue({ canvasId }: { canvasId: string }) {
     return unsub;
   }, [canvasId]);
 
+  const rows = useMemo(() => queue, [queue]);
+
+  function fromNow(ts: number): string {
+    const diff = Date.now() - (Number(ts) || 0);
+    const s = Math.max(0, Math.floor(diff / 1000));
+    if (s < 60) return `${s}s ago`;
+    const m = Math.floor(s / 60);
+    if (m < 60) return `${m}m ago`;
+    const h = Math.floor(m / 60);
+    return `${h}h ago`;
+  }
+
   return (
     <div className="bg-white border rounded p-2 text-sm">
       <div className="font-medium mb-1">AI Command Queue</div>
-      {queue.length === 0 ? (
+      {rows.length === 0 ? (
         <div className="text-gray-500 text-xs">No pending commands</div>
       ) : (
-        <ul className="space-y-1">
-          {queue.map(item => (
-            <li key={item.id} className={`flex items-center justify-between px-2 py-1 rounded border ${item.status === 'executing' ? 'bg-yellow-50 border-yellow-200' : item.status === 'failed' ? 'bg-red-50 border-red-200' : 'bg-gray-50 border-gray-200'}`}>
-              <div className="flex-1 min-w-0 pr-2">
-                <div className="truncate"><span className="text-gray-800 font-medium">{item.displayName}</span>: {item.command}</div>
-                {item.status === 'failed' && item.errorMessage && (
-                  <div className="text-[11px] text-red-700 truncate">{item.errorMessage}</div>
-                )}
+        <div className="space-y-2">
+          {rows.map(item => (
+            <div key={item.id} className={`rounded-md border shadow-md p-2 ${item.status === 'executing' ? 'border-yellow-300 bg-yellow-50' : 'border-gray-200 bg-white'}`}>
+              <div className="flex items-start justify-between">
+                <div className="min-w-0 pr-2 flex items-start space-x-2">
+                  <span className="inline-flex w-5 h-5 rounded-full shrink-0" style={{ backgroundColor: calculateUserColor(item.displayName || item.userId || 'user') }} />
+                  <div className="min-w-0">
+                    <div className="text-[12px] text-gray-600">{item.displayName}</div>
+                    <div className="text-sm text-gray-900 truncate">{item.command}</div>
+                  </div>
+                </div>
+                <div className="text-right shrink-0">
+                  <div className={`text-[11px] font-medium ${item.status === 'executing' ? 'text-yellow-700' : 'text-gray-600'}`}>{item.status}</div>
+                  <div className="text-[10px] text-gray-400">{fromNow(item.timestamp)}</div>
+                </div>
               </div>
-              <span className={`text-[11px] shrink-0 ${item.status === 'executing' ? 'text-yellow-700' : item.status === 'failed' ? 'text-red-700' : 'text-gray-700'}`}>{item.status}</span>
-            </li>
+              {item.status === 'executing' && (
+                <div className="mt-2 h-1 w-full bg-yellow-200 overflow-hidden rounded">
+                  <div className="h-1 w-1/3 bg-yellow-500 animate-pulse" />
+                </div>
+              )}
+            </div>
           ))}
-        </ul>
+        </div>
       )}
     </div>
   );

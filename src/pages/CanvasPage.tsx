@@ -1,10 +1,10 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useAppSelector } from '../store/hooks';
 import { selectUser } from '../store/authSlice';
 import { selectViewport } from '../store/canvasSlice';
 // import { selectOnlineUsersList, selectOnlineUsersCount, selectPresenceConnection } from '../store/presenceSlice';
-import { Canvas, NotificationOverlay, useNotifications, ChatWindow, CommandQueue } from '../components';
+import { Canvas, NotificationOverlay, useNotifications, ChatWindow, CommandQueue, PresenceList } from '../components';
 import { usePresence, useCursorTracking } from '../hooks';
 // import { getComplementaryColor } from '../utils/colorUtils';
 import { CANVAS_CONFIG } from '../types/canvas';
@@ -16,7 +16,6 @@ import { startQueueProcessor } from '../ai/queueProcessor';
  */
 export const CanvasPage: React.FC = () => {
   const params = useParams<{ canvasId?: string }>();
-  const [createOpen, setCreateOpen] = useState(false);
   const user = useAppSelector(selectUser);
   // const selectedObject = useAppSelector(selectSelectedObject);
   const viewport = useAppSelector(selectViewport);
@@ -151,40 +150,18 @@ export const CanvasPage: React.FC = () => {
 
       {/* Main canvas area */}
       <main className="flex-1 p-4">
-        <div className="max-w-7xl mx-auto">
-          {/* Top toolbar outside canvas */}
-          <div className="mb-3 flex items-center justify-center">
-            <div className="flex items-center space-x-3 bg-white border border-gray-200 rounded-md shadow px-3 py-1 whitespace-nowrap">
-              <div className="relative">
-                <button
-                  onClick={() => setCreateOpen(v => !v)}
-                  className="px-2 py-1 text-xs bg-blue-600 text-white rounded hover:bg-blue-700"
-                  title="Create"
-                >
-                  Create
-                </button>
-                {createOpen && (
-                  <div className="absolute mt-1 left-0 bg-white border border-gray-200 rounded shadow text-xs min-w-[120px]">
-                    <button onClick={async () => { setCreateOpen(false); await handleAddRectangle(); }} className="block w-full text-left px-3 py-1 hover:bg-gray-100">Rectangle</button>
-                    <button onClick={async () => { setCreateOpen(false); await handleAddCircle(); }} className="block w-full text-left px-3 py-1 hover:bg-gray-100">Circle</button>
-                    <button onClick={async () => { setCreateOpen(false); await handleAddText(); }} className="block w-full text-left px-3 py-1 hover:bg-gray-100">Text</button>
-                  </div>
-                )}
+        <div className="mx-auto">
+          {/* Canvas card overlays both the top toolbar and the arrange column to keep alignment */}
+          <div className="app-three-col">
+            <div className="relative bg-white rounded-lg shadow-sm border border-gray-200 p-2 sm:p-4">
+              {/* Inline toolbar pinned to the canvas card (top-left) */}
+              <div className="toolbar-inline absolute top-2 left-2 z-[70] bg-white/95 border border-gray-200 rounded-md shadow px-3 py-1">
+                <button onClick={handleAddText} className="arrange-button" title="Create Text">Create Text</button>
+                <button onClick={handleAddRectangle} className="arrange-button" title="Create Rectangle">Create Rect</button>
+                <button onClick={handleAddCircle} className="arrange-button" title="Create Circle">Create Circle</button>
+                <span style={{ display: 'inline-block', width: 1, height: 20, backgroundColor: '#e5e7eb' }} />
+                <button onClick={handleDeleteSelected} className="arrange-button" title="Delete Selected">Delete</button>
               </div>
-              <div className="w-px h-5 bg-gray-200" />
-              <button
-                onClick={handleDeleteSelected}
-                className="px-2 py-1 text-xs bg-red-600 text-white rounded hover:bg-red-700"
-                title="Delete Selected"
-              >
-                Delete
-              </button>
-            </div>
-          </div>
-          
-          {/* Canvas + right vertical arrangement toolbar + chat/queue */}
-          <div className="grid grid-cols-1 lg:grid-cols-[auto_220px_320px] gap-3 items-start">
-            <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-2 sm:p-4">
               <Canvas 
                 width={CANVAS_CONFIG.VIEWPORT_WIDTH}
                 height={CANVAS_CONFIG.VIEWPORT_HEIGHT}
@@ -193,18 +170,24 @@ export const CanvasPage: React.FC = () => {
                 onMouseLeave={handleMouseLeave}
                 onUserActivity={updateActivity}
               />
-            </div>
-            <div className="shrink-0">
-              <div className="flex flex-col space-y-2 bg-white border border-gray-200 rounded-md shadow p-2">
-                <button onClick={() => callAndActivity('canvasArrangeHorizontal')} className="px-2 py-1 text-[11px] bg-gray-100 border rounded hover:bg-gray-200" title="Arrange Horizontal">Horiz</button>
-                <button onClick={() => callAndActivity('canvasArrangeVertical')} className="px-2 py-1 text-[11px] bg-gray-100 border rounded hover:bg-gray-200" title="Arrange Vertical">Vert</button>
-                <button onClick={() => callAndActivity('canvasArrangeGrid')} className="px-2 py-1 text-[11px] bg-gray-100 border rounded hover:bg-gray-200" title="Arrange Grid">Grid</button>
-                <button onClick={() => callAndActivity('canvasDistributeHorizontal')} className="px-2 py-1 text-[11px] bg-gray-100 border rounded hover:bg-gray-200" title="Distribute Horizontally">Dist H</button>
-                <button onClick={() => callAndActivity('canvasDistributeVertical')} className="px-2 py-1 text-[11px] bg-gray-100 border rounded hover:bg-gray-200" title="Distribute Vertically">Dist V</button>
+              {/* Arrange toolbar row under the canvas */}
+              <div className="mt-2">
+                <div className="arrange-row bg-white/95 border border-gray-200 rounded-md shadow px-2 py-1">
+                  <button onClick={() => callAndActivity('canvasArrangeHorizontal')} className="arrange-button" title="Arrange Horizontal">Horiz</button>
+                  <button onClick={() => callAndActivity('canvasArrangeVertical')} className="arrange-button" title="Arrange Vertical">Vert</button>
+                  <button onClick={() => callAndActivity('canvasArrangeGrid')} className="arrange-button" title="Arrange Grid">Grid</button>
+                  <button onClick={() => callAndActivity('canvasDistributeHorizontal')} className="arrange-button" title="Distribute Horizontally">Dist H</button>
+                  <button onClick={() => callAndActivity('canvasDistributeVertical')} className="arrange-button" title="Distribute Vertically">Dist V</button>
+                </div>
               </div>
             </div>
+            {/* Presence column */}
             <div className="flex flex-col gap-3">
-              <div className="h-[360px]">
+              <PresenceList title="Presence" />
+            </div>
+            {/* Chat + Queue column */}
+            <div className="flex flex-col gap-3">
+              <div className="h-[420px]">
                 <ChatWindow canvasId={params.canvasId || 'main'} userId={user?.uid || 'anonymous'} displayName={displayName} />
               </div>
               <CommandQueue canvasId={params.canvasId || 'main'} />
@@ -248,3 +231,4 @@ export const CanvasPage: React.FC = () => {
     </div>
   );
 };
+

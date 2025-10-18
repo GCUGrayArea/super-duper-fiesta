@@ -45,7 +45,7 @@ export async function handleUserMessageWithTools(
   const first = await fetch('/api/openai-proxy', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: 'gpt-4o-mini', messages, tools: toolSchemas, tool_choice: 'auto' }),
+    body: JSON.stringify({ model: 'gpt-4-turbo', messages, tools: toolSchemas, tool_choice: 'auto' }),
   });
   if (!first.ok) {
     return { content: `Agent unavailable: ${first.status}` };
@@ -112,7 +112,7 @@ export async function handleUserMessageWithTools(
     const second = await fetch('/api/openai-proxy', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: 'gpt-4o-mini', messages: followupMessages }),
+      body: JSON.stringify({ model: 'gpt-4-turbo', messages: followupMessages }),
     });
     if (!second.ok) {
       return { content: (errors.length ? `Some operations failed: ${errors.join(' • ')}` : 'Done.'), commandIds, errors };

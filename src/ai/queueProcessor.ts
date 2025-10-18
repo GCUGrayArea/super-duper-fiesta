@@ -957,7 +957,7 @@ export async function startQueueProcessor(canvasId: string): Promise<void> {
 
       if (USE_TOOL_CALLING && shouldAck === false) {
         await setStatus(canvasId, id, 'complete');
-        setTimeout(async () => { debugLog('queue', 'deleting processed command', { id }); await deleteDoc(doc(db, `commandQueue/${canvasId}/commands`, id)); }, 1500);
+        setTimeout(async () => { debugLog('queue', 'deleting processed command', { id }); await deleteDoc(doc(db, `commandQueue/${canvasId}/commands`, id)); }, 5000);
         return;
       }
       if (classification === 'conversational') {
@@ -1015,8 +1015,8 @@ export async function startQueueProcessor(canvasId: string): Promise<void> {
           await postAIMessage(canvasId, `Done: ${command}`);
         }
       }
-      // Remove after short delay
-      setTimeout(async () => { debugLog('queue', 'deleting processed command', { id }); await deleteDoc(doc(db, `commandQueue/${canvasId}/commands`, id)); }, 1500);
+      // Remove after short delay (5s retention)
+      setTimeout(async () => { debugLog('queue', 'deleting processed command', { id }); await deleteDoc(doc(db, `commandQueue/${canvasId}/commands`, id)); }, 5000);
     } catch (err: any) {
       debugError('queue', 'failed', { id, error: err });
       await setStatus(canvasId, id, 'failed', err?.message || 'Failed');

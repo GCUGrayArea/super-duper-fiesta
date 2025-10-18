@@ -1,6 +1,6 @@
 export async function chatComplete(userMessage: string): Promise<string> {
   const payload = {
-    model: 'gpt-4o-mini',
+    model: 'gpt-4-turbo',
     messages: [
       { role: 'system', content: 'You are a helpful assistant for a collaborative canvas app. Be concise.' },
       { role: 'user', content: userMessage }

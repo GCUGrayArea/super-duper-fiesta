@@ -263,3 +263,16 @@ npm run build
 npm run deploy
 ```
 Refer to `DEPLOYMENT.md` for details.
+
+## Phase 6 – PR3 UI and Agent Notes
+
+- Layout updates:
+  - Canvas card with pinned top-left Create/Delete toolbar (compact, bordered buttons).
+  - Arrange controls rendered as a single row directly beneath the canvas card.
+  - Presence list and AI command queue use toast-like cards with avatars, borders, and small timestamps.
+  - Chat remains in the right column; presence and queue update in real time.
+- Canvas visibility: canvas card uses a light blue background during development to make bounds obvious.
+- Queue retention: completed items are removed after ~5s; UI filters to show only queued/executing entries.
+- OpenAI model: client tool-calling and acknowledgements now use `gpt-4-turbo` through `/api/openai-proxy`.
+- Indexing note: if Firestore complains about the queue query (status-in + orderBy), add a composite index or fall back to client-side filtering.
+

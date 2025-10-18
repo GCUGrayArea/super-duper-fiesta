@@ -24,10 +24,75 @@ a:hover {
 
 body {
   margin: 0;
-  display: flex;
-  place-items: center;
+  display: block;
   min-width: 320px;
   min-height: 100vh;
+}
+
+html, body, #root {
+  width: 100%;
+  height: 100%;
+}
+
+/* Force app to use full-width layout instead of Vite's centered column */
+.app-four-col {
+  display: grid;
+  /* canvas | arrange | presence | chat */
+  grid-template-columns: 1.5fr max-content 280px 420px;
+  gap: 16px;
+  align-items: start;
+}
+
+/* Alternative three-column layout when arrange tools are overlaid in the canvas card */
+.app-three-col {
+  display: grid;
+  /* canvas | presence | chat */
+  grid-template-columns: 1.5fr 280px 420px;
+  gap: 16px;
+  align-items: start;
+}
+
+@media (max-width: 1024px) {
+  .app-four-col {
+    grid-template-columns: 1fr;
+  }
+  .app-three-col {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Arrange toolbar: strict vertical stack, minimal width */
+.arrange-column {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: max-content;
+}
+.arrange-button {
+  display: block;
+  width: auto;
+  padding: 4px 8px;
+  font-size: 11px;
+  background: #f3f4f6; /* gray-100 */
+  border: 1px solid #e5e7eb; /* gray-200 */
+  border-radius: 6px;
+  cursor: pointer;
+}
+.arrange-button:hover { background: #e5e7eb; }
+
+/* Inline toolbar: keep on one row and shrink to content width */
+.toolbar-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  white-space: nowrap;
+}
+
+/* Arrange row below canvas */
+.arrange-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 
 h1 {

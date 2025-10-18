@@ -586,7 +586,7 @@ export const Canvas: React.FC<CanvasProps> = ({
   const sortedObjects = useMemo(() => [...objects].sort((a, b) => a.zIndex - b.zIndex), [objects]);
 
   return (
-    <div className="relative overflow-hidden border border-gray-300 rounded-lg">
+    <div className="relative overflow-hidden border border-gray-300 rounded-lg" style={{ backgroundColor: 'lightblue' }}>
       <Stage
         ref={node => { stageRef.current = node as any; }}
         width={width}
