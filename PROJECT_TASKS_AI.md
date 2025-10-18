@@ -64,7 +64,7 @@ Aligned with PRD_AI.md and decisions provided. Priority: Start with Section 11 (
   - [x] Proxy endpoint to protect API key
   - [x] Client calls proxy; low-latency model selected
 - [x] Define tool schemas for function calling covering all tool functions
-- [ ] AI message handler that can issue tool calls and produce final natural-language response (pending)
+- [x] AI message handler that can issue tool calls and produce final natural-language response
 
 ### P0 – AI Agent Core Logic (Section 11.6)
 - [x] Agent that bridges chat → queue → tool executions → chat responses
@@ -92,6 +92,17 @@ Aligned with PRD_AI.md and decisions provided. Priority: Start with Section 11 (
 - [x] Tool wrappers with validation + undo snapshots
 - [x] Chat UI + Firestore sync in `main`
 - [x] Queue UI + client-side processor (replaced Cloud Function)
-- [ ] OpenAI proxy + function-calling schemas + message handler (proxy + schemas done; handler pending)
-- [ ] Tests: unit + integration for P0 (unit added for wrappers/arrangements; integration pending)
+- [x] OpenAI proxy + function-calling schemas + message handler
+- [x] Tests: unit + integration for P0 (added integration for selection/undo and chat→queue→tools→Firestore→chat)
 - [x] Documentation updated
+
+### PR4 – Scope and Tasks
+- [x] Use OpenAI via serverless proxy only; model: gpt-4-turbo
+- [x] Define function-calling tool schemas (`src/ai/toolSchemas.ts`)
+- [x] Implement AI message handler with tool-calling and follow-up response (`src/ai/messageHandler.ts`)
+- [x] Wire queue processor to message handler and chat updates (`src/ai/queueProcessor.ts`)
+- [x] Selection-by-description baseline (type + normalized color + rough location)
+- [x] In-memory undo snapshots and commands (`src/ai/history.ts`) with `undoLast` and `undoLastN`
+- [x] Log all executed tool calls to `aiCommands` (success and failures with errorMessage)
+- [x] Integration tests: chat → queue → tool calls → Firestore sync → chat response
+- [x] Update README with PR4 behaviors (proxy usage, logging, undo, selection)

@@ -291,7 +291,7 @@ function extractColorFromText(text: string): 'red'|'blue'|'green'|'purple'|'blac
   return (m ? (m[1] as any) : undefined);
 }
 
-type ExecResult = { executed: boolean; shouldAck: boolean };
+type ExecResult = { executed: boolean; shouldAck: boolean; createdIds?: string[] };
 
 async function executeNormalized(canvasId: string, normalized: NormalizedAction, originalText: string, visibleOnly: boolean): Promise<ExecResult> {
   const a = normalized.action;
@@ -319,7 +319,7 @@ async function executeNormalized(canvasId: string, normalized: NormalizedAction,
       debugLog('queue', 'normalized createRectangle', { x, y, width, height, col, rotation });
       const res = await aiCreateRectangle(x, y, width, height, col, canvasId, rotation);
       if (res?.objectId) rememberSelection([res.objectId]);
-      return { executed: true, shouldAck: true };
+      return { executed: true, shouldAck: true, createdIds: res?.objectId ? [res.objectId] : [] };
     }
     if (a === 'createCircle') {
       const col = p.fill || extractColorFromText(originalText) || 'cadetblue';
@@ -332,7 +332,7 @@ async function executeNormalized(canvasId: string, normalized: NormalizedAction,
       debugLog('queue', 'normalized createCircle', { x, y, radius, col });
       const res = await aiCreateCircle(x, y, radius, col, canvasId);
       if (res?.objectId) rememberSelection([res.objectId]);
-      return { executed: true, shouldAck: true };
+      return { executed: true, shouldAck: true, createdIds: res?.objectId ? [res.objectId] : [] };
     }
     if (a === 'createText') {
       const text: string = p.text || 'Text';
@@ -344,7 +344,7 @@ async function executeNormalized(canvasId: string, normalized: NormalizedAction,
       debugLog('queue', 'normalized createText', { text, x, y, fontSize, col });
       const res = await aiCreateText(text, x, y, fontSize, col, canvasId);
       if (res?.objectId) rememberSelection([res.objectId]);
-      return { executed: true, shouldAck: true };
+      return { executed: true, shouldAck: true, createdIds: res?.objectId ? [res.objectId] : [] };
     }
     if (a === 'createEllipse') {
       const root = normalized as any;
@@ -359,7 +359,7 @@ async function executeNormalized(canvasId: string, normalized: NormalizedAction,
       debugLog('queue', 'normalized createEllipse', { x, y, width, height, col });
       const res = await aiCreateEllipse(x, y, width, height, col, canvasId);
       if (res?.objectId) rememberSelection([res.objectId]);
-      return { executed: true, shouldAck: true };
+      return { executed: true, shouldAck: true, createdIds: res?.objectId ? [res.objectId] : [] };
     }
     if (a === 'moveObject') {
       const ids = await resolveSelectorToIds(canvasId, p.selector, visibleOnly);
@@ -606,7 +606,7 @@ async function executeNormalized(canvasId: string, normalized: NormalizedAction,
     return { executed: false, shouldAck: true };
   } catch (err) {
     debugError('queue', 'normalized execution failed', err);
-    return { executed: false, shouldAck: true };
+    return { executed: false, shouldAck: true, createdIds: [] };
   }
 }
 
@@ -892,7 +892,7 @@ export async function startQueueProcessor(canvasId: string): Promise<void> {
   }
 
   // Background heartbeat to maintain or attempt to acquire the lease
-  setInterval(async () => {
+  const hb = setInterval(async () => {
     const ok = await renewLeaseIfOwner();
     if (!ok) {
       await tryAcquireLease();
@@ -972,8 +972,26 @@ export async function startQueueProcessor(canvasId: string): Promise<void> {
       } else if (classification === 'complex') {
         const steps = await planSteps(canvasId, command, visibleSummary);
         if (steps && steps.length > 0) {
+          const createdThisCommand: string[] = [];
           for (const step of steps) {
-            await executeNormalized(canvasId, step as any, command, !anywhere);
+            const exec = await executeNormalized(canvasId, step as any, command, !anywhere);
+            if (Array.isArray(exec.createdIds)) {
+              for (const id of exec.createdIds) createdThisCommand.push(id);
+            }
+          }
+          if (createdThisCommand.length > 1) {
+            const lower = (command || '').toLowerCase();
+            const isVertical = /\b(vertical|column)\b/.test(lower);
+            const isHorizontal = /\b(horizontal|row|in a row)\b/.test(lower);
+            const m = lower.match(/(\d{1,4})\s*(px|pixels)?\s*(apart|spacing)?/);
+            const spacing = m ? Math.max(1, Math.min(1000, Number(m[1]) || 16)) : 16;
+            try {
+              if (isVertical) {
+                await aiArrangeVertical(createdThisCommand, spacing, canvasId);
+              } else if (isHorizontal) {
+                await aiArrangeHorizontal(createdThisCommand, spacing, canvasId);
+              }
+            } catch {}
           }
         } else {
           // Fall back to normalizer if planning fails
@@ -984,6 +1002,20 @@ export async function startQueueProcessor(canvasId: string): Promise<void> {
             shouldAck = false;
           } else if (normalized) {
             const exec = await executeNormalized(canvasId, normalized as any, command, !anywhere);
+            if (Array.isArray(exec.createdIds) && exec.createdIds.length > 1) {
+              const lower = (command || '').toLowerCase();
+              const isVertical = /\b(vertical|column)\b/.test(lower);
+              const isHorizontal = /\b(horizontal|row|in a row)\b/.test(lower);
+              const m = lower.match(/(\d{1,4})\s*(px|pixels)?\s*(apart|spacing)?/);
+              const spacing = m ? Math.max(1, Math.min(1000, Number(m[1]) || 16)) : 16;
+              try {
+                if (isVertical) {
+                  await aiArrangeVertical(exec.createdIds, spacing, canvasId);
+                } else if (isHorizontal) {
+                  await aiArrangeHorizontal(exec.createdIds, spacing, canvasId);
+                }
+              } catch {}
+            }
             shouldAck = exec.shouldAck;
           } else {
             await executeParsed(canvasId, command);
@@ -1023,6 +1055,17 @@ export async function startQueueProcessor(canvasId: string): Promise<void> {
       await postAIMessage(canvasId, `Failed: ${err?.message || 'Unknown error'}`);
     }
   });
+
+  // Cleanup on unload to avoid sticky lease
+  try {
+    window.addEventListener('beforeunload', async () => {
+      clearInterval(hb);
+      // Let another client take over quickly by expiring lease
+      try {
+        await setDoc(leaseRef, { holderId: PROCESSOR_ID, expiresAt: Date.now() - 1, updatedAt: Date.now() });
+      } catch {}
+    });
+  } catch {}
 }
 
 

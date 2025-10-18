@@ -1,5 +1,6 @@
 import { chatComplete } from './openaiClient';
 import { toolSchemas } from './toolSchemas';
+import { CANVAS_CONFIG } from '../types/canvas';
 import {
   aiCreateRectangle,
   aiCreateCircle,
@@ -55,12 +56,62 @@ export async function handleUserMessageWithTools(
 
   const commandIds: string[] = [];
   const errors: string[] = [];
+  const createdIds: string[] = [];
+
+  // Helper: decide if the user explicitly specified a position
+  const mentionsExplicitPosition = (text: string): boolean => {
+    const t = (text || '').toLowerCase();
+    return /(\bx\s*\d+\b|\by\s*\d+\b|at\s*\d+\s*,\s*\d+)/.test(t);
+  };
+
+  // Helper: compute viewport-centered defaults for create calls when x/y not provided
+  const withCreateDefaults = async (name: string, args: any) => {
+    const a = { ...(args || {}) } as any;
+    const explicit = mentionsExplicitPosition(userMessage);
+    // Lazy import to avoid cycle; aiGetViewportCenter lives in aiTools
+    const { aiGetViewportCenter } = await import('./aiTools');
+    const center = aiGetViewportCenter();
+
+    if (name === 'createRectangle') {
+      const width = typeof a.width === 'number' && a.width > 0 ? a.width : CANVAS_CONFIG.DEFAULT_RECTANGLE_WIDTH;
+      const height = typeof a.height === 'number' && a.height > 0 ? a.height : CANVAS_CONFIG.DEFAULT_RECTANGLE_HEIGHT;
+      if (!explicit || typeof a.x !== 'number' || typeof a.y !== 'number') {
+        a.x = Math.max(0, Math.round(center.x - width / 2));
+        a.y = Math.max(0, Math.round(center.y - height / 2));
+      }
+      a.width = width;
+      a.height = height;
+    } else if (name === 'createCircle') {
+      const radius = typeof a.radius === 'number' && a.radius > 0 ? a.radius : Math.max(1, Math.round(CANVAS_CONFIG.DEFAULT_CIRCLE_DIAMETER / 2));
+      if (!explicit || typeof a.x !== 'number' || typeof a.y !== 'number') {
+        a.x = Math.max(0, Math.round(center.x - radius));
+        a.y = Math.max(0, Math.round(center.y - radius));
+      }
+      a.radius = radius;
+    } else if (name === 'createText') {
+      if (!explicit || typeof a.x !== 'number' || typeof a.y !== 'number') {
+        a.x = Math.max(0, Math.round(center.x));
+        a.y = Math.max(0, Math.round(center.y));
+      }
+      if (typeof a.fontSize !== 'number' || a.fontSize <= 0) a.fontSize = 16;
+    }
+    return a;
+  };
 
   // Map tool names to implementations (direct correspondence)
   const toolMap: Record<string, (args: any) => Promise<any>> = {
-    createRectangle: async (a) => await aiCreateRectangle(a.x, a.y, a.width, a.height, a.fill, canvasId, a.rotation),
-    createCircle: async (a) => await aiCreateCircle(a.x, a.y, a.radius, a.fill, canvasId),
-    createText: async (a) => await aiCreateText(a.text, a.x, a.y, a.fontSize, a.fill, canvasId),
+    createRectangle: async (a) => {
+      const aa = await withCreateDefaults('createRectangle', a);
+      return await aiCreateRectangle(aa.x, aa.y, aa.width, aa.height, aa.fill, canvasId, aa.rotation);
+    },
+    createCircle: async (a) => {
+      const aa = await withCreateDefaults('createCircle', a);
+      return await aiCreateCircle(aa.x, aa.y, aa.radius, aa.fill, canvasId);
+    },
+    createText: async (a) => {
+      const aa = await withCreateDefaults('createText', a);
+      return await aiCreateText(aa.text, aa.x, aa.y, aa.fontSize, aa.fill, canvasId);
+    },
     moveObject: async (a) => await aiMoveObject(a.objectId, a.x, a.y, canvasId),
     resizeObject: async (a) => await aiResizeObject(a.objectId, a.width, a.height, canvasId),
     resizeCircle: async (a) => await aiResizeCircle(a.objectId, a.radius, canvasId),
@@ -96,11 +147,30 @@ export async function handleUserMessageWithTools(
         const result = await fn(args);
         if (result && typeof result.commandId === 'string') commandIds.push(result.commandId);
         if (result && result.success === false && result.error) errors.push(result.error);
+        // Collect created object ids for post-arrangement when applicable
+        if (result && typeof result.objectId === 'string') createdIds.push(result.objectId);
         toolResults.push({ tool_call_id: call.id, role: 'tool', name, content: JSON.stringify(result ?? {}) });
       } catch (e: any) {
         errors.push(e?.message || 'Tool execution failed');
         toolResults.push({ tool_call_id: call.id, role: 'tool', name: call?.function?.name, content: JSON.stringify({ success: false, error: e?.message || 'Tool execution failed' }) });
       }
+    }
+
+    // If multiple objects were created and the user asked for a layout, apply it now
+    if (createdIds.length > 1) {
+      const lower = (userMessage || '').toLowerCase();
+      const isVertical = /\b(vertical|column)\b/.test(lower);
+      const isHorizontal = /\b(horizontal|row|in a row)\b/.test(lower);
+      // Extract spacing like "100px", "100 px", or "100 apart"
+      const m = lower.match(/(\d{1,4})\s*(px|pixels)?\s*(apart|spacing)?/);
+      const spacing = m ? Math.max(1, Math.min(1000, Number(m[1]) || 16)) : 16;
+      try {
+        if (isVertical) {
+          await aiArrangeVertical(createdIds, spacing, canvasId);
+        } else if (isHorizontal) {
+          await aiArrangeHorizontal(createdIds, spacing, canvasId);
+        }
+      } catch {}
     }
 
     // Ask the model to produce a final concise acknowledgement using tool results

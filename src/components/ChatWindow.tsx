@@ -38,7 +38,15 @@ export function ChatWindow({ canvasId, userId, displayName }: { canvasId: string
   }, [canvasId]);
 
   const send = async (raw: string) => {
-    const text = raw.trim();
+    // MessageInput may supply HTML; strip tags to get plain text
+    const text = String(raw || '')
+      .replace(/<[^>]+>/g, ' ') // remove tags
+      .replace(/&nbsp;/g, ' ')
+      .replace(/&amp;/g, '&')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/\s+/g, ' ')
+      .trim();
     if (!text) return;
     const chatRef = collection(db, `chats/${canvasId}/messages`);
     await addDoc(chatRef, {
@@ -49,7 +57,7 @@ export function ChatWindow({ canvasId, userId, displayName }: { canvasId: string
       isAI: false,
       timestamp: Date.now(),
     });
-    // Also enqueue the message as a command for the AI agent
+    // Also enqueue the message as a command for the AI agent (plain text only)
     try {
       await enqueueCommand(canvasId, userId, displayName, text);
     } catch (e) {

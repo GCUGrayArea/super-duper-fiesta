@@ -176,6 +176,7 @@ This project includes a client-side AI agent that can create and manipulate canv
   - Layout: arrange horizontal/vertical/grid, distribute evenly
   - Queries: get canvas state, select by description, get viewport center
 - AI-only undo (client-side): undo last / undo last N using per-command snapshots in `aiCommands`.
+ - Proxy-only OpenAI usage: all calls route through `/api/openai-proxy` with `gpt-4-turbo`.
 
 ### Validation & Arrangement Scope
 - Resize validation: minimum geometry sizes enforced (`MIN_GEOMETRY_SIZE`), and world-bounds checks prevent sizes/positions exceeding 5000x5000.
@@ -208,6 +209,7 @@ This project includes a client-side AI agent that can create and manipulate canv
 - Timeout & retries: 10s request timeout with one retry on 429/5xx in `messageHandler`.
 - Tool schemas: `src/ai/toolSchemas.ts` aligned with implemented tools (including `resizeCircle` and `resizeText`).
 - Message handler: `src/ai/messageHandler.ts` → `handleUserMessageWithTools()` returns `{ content, commandIds, errors }`.
+ - Logging: all executed tool calls are written to `aiCommands` with `status` and `errorMessage` when applicable.
 
 ### Undo & Command History
 - Logger: `src/ai/history.ts`
@@ -246,6 +248,7 @@ npx vitest
   - Typing placeholder (“Working on it…”) during execution
   - `commandIds` linkage in final AI chat message
   - Processing completes without errors
+ - Integration: `__tests__/aiSelectionAndUndo.integration.test.ts` — verifies selection-by-description matching and undo snapshots behavior.
 
 ### Queue Lease/Lock
 - Lease doc: `commandQueue/{canvasId}/lease`
