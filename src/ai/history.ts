@@ -18,8 +18,9 @@ export interface AICommandLog {
   errorMessage?: string;
 }
 
-export async function logAICommand(entry: AICommandLog): Promise<void> {
-  await addDoc(collection(db, 'aiCommands'), entry);
+export async function logAICommand(entry: AICommandLog): Promise<string> {
+  const ref = await addDoc(collection(db, 'aiCommands'), entry);
+  return ref.id;
 }
 
 export async function getLastNCommands(canvasId: string, n: number): Promise<AICommandLog[]> {

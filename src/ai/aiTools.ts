@@ -15,6 +15,7 @@ import { debugLog, debugError } from '../utils/debug';
 export interface AiResult {
   success: boolean;
   error?: string;
+  commandId?: string;
 }
 
 export interface AiCreateResult extends AiResult {
@@ -62,8 +63,8 @@ export async function aiCreateRectangle(
       rect.rotation = rotation;
     }
     await addObjectToCanvas(canvasId, rect, existing);
-    await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'createRectangle', parameters: { x, y, width, height, fill }, objectsCreated: [rect.id], status: 'success' });
-    return { success: true, objectId: rect.id };
+    const commandId = await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'createRectangle', parameters: { x, y, width, height, fill }, objectsCreated: [rect.id], status: 'success' });
+    return { success: true, objectId: rect.id, commandId };
   } catch (err: any) {
     debugError('aiTools', 'createRectangle failed', err);
     return { success: false, error: err?.message || 'Failed to create rectangle' };
@@ -87,8 +88,8 @@ export async function aiCreateCircle(
     const diameter = radius * 2;
     const circle = createCircle(x, y, AI_USER_ID, existing, { width: diameter, height: diameter, fill });
     await addObjectToCanvas(canvasId, circle, existing);
-    await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'createCircle', parameters: { x, y, radius, fill }, objectsCreated: [circle.id], status: 'success' });
-    return { success: true, objectId: circle.id };
+    const commandId = await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'createCircle', parameters: { x, y, radius, fill }, objectsCreated: [circle.id], status: 'success' });
+    return { success: true, objectId: circle.id, commandId };
   } catch (err: any) {
     debugError('aiTools', 'createCircle failed', err);
     return { success: false, error: err?.message || 'Failed to create circle' };
@@ -112,8 +113,8 @@ export async function aiCreateEllipse(
     const existing = canvas?.objects || [];
     const circle = createCircle(x, y, AI_USER_ID, existing, { width, height, fill });
     await addObjectToCanvas(canvasId, circle, existing);
-    await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'createCircle', parameters: { x, y, width, height, fill }, objectsCreated: [circle.id], status: 'success' });
-    return { success: true, objectId: circle.id };
+    const commandId = await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'createCircle', parameters: { x, y, width, height, fill }, objectsCreated: [circle.id], status: 'success' });
+    return { success: true, objectId: circle.id, commandId };
   } catch (err: any) {
     debugError('aiTools', 'createEllipse failed', err);
     return { success: false, error: err?.message || 'Failed to create ellipse' };
@@ -137,8 +138,8 @@ export async function aiCreateText(
     const existing = canvas?.objects || [];
     const t = createText(text, x, y, AI_USER_ID, existing, { fontSize, fill });
     await addObjectToCanvas(canvasId, t, existing);
-    await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'createText', parameters: { text, x, y, fontSize, fill }, objectsCreated: [t.id], status: 'success' });
-    return { success: true, objectId: t.id };
+    const commandId = await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'createText', parameters: { text, x, y, fontSize, fill }, objectsCreated: [t.id], status: 'success' });
+    return { success: true, objectId: t.id, commandId };
   } catch (err: any) {
     debugError('aiTools', 'createText failed', err);
     return { success: false, error: err?.message || 'Failed to create text' };
@@ -158,8 +159,8 @@ export async function aiMoveObject(
     const objects = canvas?.objects || [];
     const prev = pickByIds(objects, [objectId]).map(o => ({ id: o.id, state: o }));
     await updateObjectInCanvas(canvasId, objectId, { x, y } as Partial<CanvasObject>, AI_USER_ID, objects);
-    await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'moveObject', parameters: { objectId, x, y }, objectsModified: [objectId], previousStates: prev, status: 'success' });
-    return { success: true };
+    const commandId = await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'moveObject', parameters: { objectId, x, y }, objectsModified: [objectId], previousStates: prev, status: 'success' });
+    return { success: true, commandId };
   } catch (err: any) {
     debugError('aiTools', 'moveObject failed', err);
     return { success: false, error: err?.message || 'Failed to move object' };
@@ -191,8 +192,8 @@ export async function aiResizeObject(
     }
     const prev = pickByIds(objects, [objectId]).map(o => ({ id: o.id, state: o }));
     await updateObjectInCanvas(canvasId, objectId, { width, height } as Partial<CanvasObject>, AI_USER_ID, objects);
-    await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'resizeObject', parameters: { objectId, width, height }, objectsModified: [objectId], previousStates: prev, status: 'success' });
-    return { success: true };
+    const commandId = await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'resizeObject', parameters: { objectId, width, height }, objectsModified: [objectId], previousStates: prev, status: 'success' });
+    return { success: true, commandId };
   } catch (err: any) {
     debugError('aiTools', 'resizeObject failed', err);
     return { success: false, error: err?.message || 'Failed to resize object' };
@@ -221,8 +222,8 @@ export async function aiResizeCircle(
     if (!fitsWithinWorld) return { success: false, error: 'Resize would place object outside canvas bounds' };
     const prev = [{ id: current.id, state: current }];
     await updateObjectInCanvas(canvasId, objectId, { width: diameter, height: diameter } as Partial<CanvasObject>, AI_USER_ID, objects);
-    await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'resizeObject', parameters: { objectId, radius }, objectsModified: [objectId], previousStates: prev, status: 'success' });
-    return { success: true };
+    const commandId = await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'resizeObject', parameters: { objectId, radius }, objectsModified: [objectId], previousStates: prev, status: 'success' });
+    return { success: true, commandId };
   } catch (err: any) {
     debugError('aiTools', 'resizeCircle failed', err);
     return { success: false, error: err?.message || 'Failed to resize circle' };
@@ -253,8 +254,8 @@ export async function aiResizeText(
     if (!fitsWithinWorld) return { success: false, error: 'Resize would place object outside canvas bounds' };
     const prev = [{ id: current.id, state: current }];
     await updateObjectInCanvas(canvasId, objectId, { fontSize, width: newW, height: newH } as Partial<CanvasObject>, AI_USER_ID, objects);
-    await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'resizeObject', parameters: { objectId, fontSize }, objectsModified: [objectId], previousStates: prev, status: 'success' });
-    return { success: true };
+    const commandId = await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'resizeObject', parameters: { objectId, fontSize }, objectsModified: [objectId], previousStates: prev, status: 'success' });
+    return { success: true, commandId };
   } catch (err: any) {
     debugError('aiTools', 'resizeText failed', err);
     return { success: false, error: err?.message || 'Failed to resize text' };
@@ -273,8 +274,8 @@ export async function aiRotateObject(
     const objects = canvas?.objects || [];
     const prev = pickByIds(objects, [objectId]).map(o => ({ id: o.id, state: o }));
     await updateObjectInCanvas(canvasId, objectId, { rotation } as Partial<CanvasObject>, AI_USER_ID, objects);
-    await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'rotateObject', parameters: { objectId, degrees: rotation }, objectsModified: [objectId], previousStates: prev, status: 'success' });
-    return { success: true };
+    const commandId = await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'rotateObject', parameters: { objectId, degrees: rotation }, objectsModified: [objectId], previousStates: prev, status: 'success' });
+    return { success: true, commandId };
   } catch (err: any) {
     debugError('aiTools', 'rotateObject failed', err);
     return { success: false, error: err?.message || 'Failed to rotate object' };
@@ -291,8 +292,8 @@ export async function aiDeleteObject(
     const objects = canvas?.objects || [];
     const prev = pickByIds(objects, [objectId]).map(o => ({ id: o.id, state: o }));
     await deleteObjectFromCanvas(canvasId, objectId, AI_USER_ID, objects);
-    await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'deleteObject', parameters: { objectId }, objectsDeleted: [objectId], previousStates: prev, status: 'success' });
-    return { success: true };
+    const commandId = await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'deleteObject', parameters: { objectId }, objectsDeleted: [objectId], previousStates: prev, status: 'success' });
+    return { success: true, commandId };
   } catch (err: any) {
     debugError('aiTools', 'deleteObject failed', err);
     return { success: false, error: err?.message || 'Failed to delete object' };
@@ -313,8 +314,8 @@ export async function aiArrangeHorizontal(objectIds: string[], spacing = 16, can
     const prev = pickByIds(objects, ids).map(o => ({ id: o.id, state: o }));
     const updated = arrangeHorizontal(objects, ids, spacing);
     await updateCanvasObjects(canvasId, updated, AI_USER_ID);
-    await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'arrangeHorizontal', parameters: { objectIds: ids, spacing }, objectsModified: ids, previousStates: prev, status: 'success' });
-    return { success: true };
+    const commandId = await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'arrangeHorizontal', parameters: { objectIds: ids, spacing }, objectsModified: ids, previousStates: prev, status: 'success' });
+    return { success: true, commandId };
   } catch (err: any) { return { success: false, error: err?.message || 'Arrange horizontal failed' }; }
 }
 
@@ -331,8 +332,8 @@ export async function aiArrangeVertical(objectIds: string[], spacing = 16, canva
     const prev = pickByIds(objects, ids).map(o => ({ id: o.id, state: o }));
     const updated = arrangeVertical(objects, ids, spacing);
     await updateCanvasObjects(canvasId, updated, AI_USER_ID);
-    await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'arrangeVertical', parameters: { objectIds: ids, spacing }, objectsModified: ids, previousStates: prev, status: 'success' });
-    return { success: true };
+    const commandId = await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'arrangeVertical', parameters: { objectIds: ids, spacing }, objectsModified: ids, previousStates: prev, status: 'success' });
+    return { success: true, commandId };
   } catch (err: any) { return { success: false, error: err?.message || 'Arrange vertical failed' }; }
 }
 
@@ -349,8 +350,8 @@ export async function aiArrangeGrid(objectIds: string[], cols?: number, spacing 
     const prev = pickByIds(objects, ids).map(o => ({ id: o.id, state: o }));
     const updated = arrangeGrid(objects, ids, { spacing, columns: cols, viewportWidth: CANVAS_CONFIG.VIEWPORT_WIDTH });
     await updateCanvasObjects(canvasId, updated, AI_USER_ID);
-    await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'arrangeGrid', parameters: { objectIds: ids, cols, spacing }, objectsModified: ids, previousStates: prev, status: 'success' });
-    return { success: true };
+    const commandId = await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'arrangeGrid', parameters: { objectIds: ids, cols, spacing }, objectsModified: ids, previousStates: prev, status: 'success' });
+    return { success: true, commandId };
   } catch (err: any) { return { success: false, error: err?.message || 'Arrange grid failed' }; }
 }
 
@@ -367,8 +368,8 @@ export async function aiDistributeEvenly(objectIds: string[], axis: 'horizontal'
     const prev = pickByIds(objects, ids).map(o => ({ id: o.id, state: o }));
     const updated = distributeEvenly(objects, ids, axis);
     await updateCanvasObjects(canvasId, updated, AI_USER_ID);
-    await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'distributeEvenly', parameters: { objectIds: ids, axis }, objectsModified: ids, previousStates: prev, status: 'success' });
-    return { success: true };
+    const commandId = await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'distributeEvenly', parameters: { objectIds: ids, axis }, objectsModified: ids, previousStates: prev, status: 'success' });
+    return { success: true, commandId };
   } catch (err: any) { return { success: false, error: err?.message || 'Distribute failed' }; }
 }
 
@@ -385,9 +386,16 @@ export function aiGetViewportCenter(): { x: number; y: number } {
 export async function aiGetObjectsByDescription(description: string, canvasId: string = DEFAULT_CANVAS_ID): Promise<string[]> {
   const objects = await aiGetCanvasState(canvasId);
   const d = description.toLowerCase();
-  const wantsRect = d.includes('rectangle') || d.includes('rect') || d.includes('square') || d.includes('squares');
+  const wantsRect = d.includes('rectangle') || d.includes('rectangles') || d.includes('rect') || d.includes('square') || d.includes('squares');
   const wantsCircle = d.includes('circle') || d.includes('circles') || d.includes('ellipse') || d.includes('round');
   const wantsText = d.includes('text') || d.includes('texts') || d.includes('label') || d.includes('labels');
+  // Rough location filters
+  const wantsLeft = /\bleft\b/.test(d);
+  const wantsRight = /\bright\b/.test(d);
+  const wantsTop = /\b(top|upper)\b/.test(d);
+  const wantsBottom = /\b(bottom|lower)\b/.test(d);
+  const midX = CANVAS_CONFIG.WORLD_WIDTH / 2;
+  const midY = CANVAS_CONFIG.WORLD_HEIGHT / 2;
 
   const colorWords = ['red','blue','green','purple','black','white','brown','orange','pink','yellow','cyan','teal','grey','gray','magenta','lime','chartreuse','sienna','chocolate','peru','tan','burlywood','sandybrown','rosybrown'];
   const colorRegex = new RegExp(`\\b(${colorWords.join('|')})\\b`);
@@ -450,6 +458,16 @@ export async function aiGetObjectsByDescription(description: string, canvasId: s
       (!wantsRect && !wantsCircle && !wantsText) // if no type specified, allow all
     ))
     .filter(o => colorMatch((o as any).fill))
+    .filter(o => {
+      // Apply rough location constraints if any specified
+      const centerX = o.x + (Number((o as any).width) || 0) / 2;
+      const centerY = o.y + (Number((o as any).height) || 0) / 2;
+      if (wantsLeft && !(centerX < midX)) return false;
+      if (wantsRight && !(centerX >= midX)) return false;
+      if (wantsTop && !(centerY < midY)) return false;
+      if (wantsBottom && !(centerY >= midY)) return false;
+      return true;
+    })
     .map(o => o.id);
 }
 

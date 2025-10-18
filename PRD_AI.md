@@ -212,8 +212,8 @@ getCommandHistory(): AICommand[]
   * Failed commands removed from queue with error indicator.
 
 * **Canvas boundary constraints:**
-  * AI never attempts to create objects outside canvas bounds (0-5000 on both axes).
-  * If user requests position outside bounds, AI adjusts to nearest valid position and notifies user.
+  * AI validates inputs against canvas bounds (0-5000 on both axes).
+  * If user requests an out-of-bounds position or size, the AI returns a clear error and requests correction (no silent clamping).
 
 ### **3.7 Real-Time Synchronization**
 
@@ -1026,6 +1026,8 @@ Before proceeding to AI integration, verify:
   * Display user-friendly error messages
   * Log errors to console in development
   * Consider retry logic for transient failures
+
+- Note on reducing fallbacks: For critical operations (create/move/resize/rotate/delete/arrange), consider strengthening the system prompt and adding few-shot examples that explicitly demonstrate tool_calls. This can reduce cases where the model replies with text-only (no tools) and triggers the deterministic fallback. Keep the fallback enabled for reliability given the deadline.
 
 ### **11.4 Chat Interface**
 

@@ -1,5 +1,5 @@
 import React, { useCallback, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
 import { useAppSelector } from '../store/hooks';
 import { selectUser } from '../store/authSlice';
 import { selectViewport } from '../store/canvasSlice';
@@ -15,6 +15,7 @@ import { startQueueProcessor } from '../ai/queueProcessor';
  * Features collaborative canvas with real-time sync
  */
 export const CanvasPage: React.FC = () => {
+  const params = useParams<{ canvasId?: string }>();
   const [createOpen, setCreateOpen] = useState(false);
   const user = useAppSelector(selectUser);
   // const selectedObject = useAppSelector(selectSelectedObject);
@@ -29,13 +30,13 @@ export const CanvasPage: React.FC = () => {
 
   // Phase 5: Initialize presence and cursor tracking
   const { updateActivity } = usePresence({
-    canvasId: 'main', // Use main canvas for MVP
+    canvasId: params.canvasId || 'main', // Parameterized; fallback to 'main'
     user,
     enabled: !!user
   });
 
   const { handleMouseMove, handleMouseLeave } = useCursorTracking({
-    canvasId: 'main',
+    canvasId: params.canvasId || 'main',
     user,
     viewport,
     canvasWidth: CANVAS_CONFIG.VIEWPORT_WIDTH,
@@ -45,7 +46,8 @@ export const CanvasPage: React.FC = () => {
 
   // Start a lightweight queue processor on mount (client lock via onSnapshot)
   React.useEffect(() => {
-    startQueueProcessor('main');
+    (window as any).__ACTIVE_CANVAS_ID__ = params.canvasId || 'main';
+    startQueueProcessor(params.canvasId || 'main');
   }, []);
 
 
@@ -203,9 +205,9 @@ export const CanvasPage: React.FC = () => {
             </div>
             <div className="flex flex-col gap-3">
               <div className="h-[360px]">
-                <ChatWindow canvasId="main" userId={user?.uid || 'anonymous'} displayName={displayName} />
+                <ChatWindow canvasId={params.canvasId || 'main'} userId={user?.uid || 'anonymous'} displayName={displayName} />
               </div>
-              <CommandQueue canvasId="main" />
+              <CommandQueue canvasId={params.canvasId || 'main'} />
             </div>
           </div>
           

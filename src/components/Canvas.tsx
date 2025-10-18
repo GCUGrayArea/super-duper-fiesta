@@ -59,8 +59,9 @@ export const Canvas: React.FC<CanvasProps> = ({
   const usersWithCursors = useAppSelector(selectUsersWithCursors);
 
   // Phase 4: Canvas sync integration
+  const canvasId = (window as any).__ACTIVE_CANVAS_ID__ || 'main';
   const { isConnected, syncObject, addObject, deleteObject: _deleteFromCanvas, batchUpdateObjects } = useCanvasSync({
-    canvasId: 'main', // Use main canvas for MVP
+    canvasId,
     user: user!,
     enabled: !!user
   });

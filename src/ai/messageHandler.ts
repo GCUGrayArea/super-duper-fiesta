@@ -1,3 +1,4 @@
+import { chatComplete } from './openaiClient';
 import { toolSchemas } from './toolSchemas';
 import {
   aiCreateRectangle,
@@ -16,166 +17,114 @@ import {
   aiGetCanvasState,
   aiGetObjectsByDescription,
   aiGetViewportCenter,
-  aiGetCommandHistory
+  aiGetCommandHistory,
 } from './aiTools';
 import { undoLastCommand, undoLastNCommands } from './history';
 
-type ChatMessage = { role: 'system' | 'user' | 'assistant' | 'tool'; content: string | null; name?: string; tool_call_id?: string };
-
-async function openaiChat(body: any): Promise<any> {
-  const res = await fetch('/api/openai-proxy', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body)
-  });
-  if (!res.ok) throw new Error(`OpenAI proxy returned ${res.status}`);
-  return await res.json();
-}
-
-function getSystemPrompt(): string {
-  return [
-    'You are an AI assistant for a collaborative canvas. Use tools to act.',
-    'Canvas bounds are 0..5000 on both axes. Validate inputs; do not silently clamp.',
-    'Prefer concise acknowledgements after executing tools. Ask for clarification if ambiguous.'
-  ].join('\n');
-}
-
-async function executeTool(functionName: string, args: any, canvasId: string): Promise<any> {
-  switch (functionName) {
-    case 'createRectangle':
-      return await aiCreateRectangle(args.x, args.y, args.width, args.height, args.fill, canvasId);
-    case 'createCircle': {
-      const radius = typeof args.radius === 'number' ? args.radius : (typeof args.diameter === 'number' ? Math.round(args.diameter / 2) : undefined);
-      return await aiCreateCircle(args.x, args.y, radius as number, args.fill, canvasId);
-    }
-    case 'createText':
-      return await aiCreateText(args.text, args.x, args.y, args.fontSize, args.fill, canvasId);
-    case 'moveObject':
-      return await aiMoveObject(args.objectId, args.x, args.y, canvasId);
-    case 'resizeObject':
-      return await aiResizeObject(args.objectId, args.width, args.height, canvasId);
-    case 'resizeCircle':
-      return await aiResizeCircle(args.objectId, args.radius, canvasId);
-    case 'resizeText':
-      return await aiResizeText(args.objectId, args.fontSize, canvasId);
-    case 'rotateObject':
-      return await aiRotateObject(args.objectId, args.degrees, canvasId);
-    case 'deleteObject':
-      return await aiDeleteObject(args.objectId, canvasId);
-    case 'arrangeHorizontal':
-      return await aiArrangeHorizontal(args.objectIds || [], typeof args.spacing === 'number' ? args.spacing : 16, canvasId);
-    case 'arrangeVertical':
-      return await aiArrangeVertical(args.objectIds || [], typeof args.spacing === 'number' ? args.spacing : 16, canvasId);
-    case 'arrangeGrid':
-      return await aiArrangeGrid(args.objectIds || [], typeof args.cols === 'number' ? args.cols : undefined, typeof args.spacing === 'number' ? args.spacing : 16, canvasId);
-    case 'distributeEvenly':
-      return await aiDistributeEvenly(args.objectIds || [], args.axis === 'vertical' ? 'vertical' : 'horizontal', canvasId);
-    case 'getCanvasState':
-      return await aiGetCanvasState(canvasId);
-    case 'getObjectsByDescription':
-      return await aiGetObjectsByDescription(args.description, canvasId);
-    case 'getViewportCenter':
-      return await aiGetViewportCenter();
-    case 'undoLastCommand':
-      return await undoLastCommand(canvasId);
-    case 'undoLastNCommands':
-      return await undoLastNCommands(canvasId, Number(args?.n || 1));
-    case 'getCommandHistory':
-      return await aiGetCommandHistory(canvasId, Number(args?.n || 20));
-    default:
-      return { success: false, error: `Unknown function: ${functionName}` };
-  }
-}
-
 export async function handleUserMessage(userMessage: string): Promise<string> {
-  // Back-compat: simple echo through proxy for callers that don't use tool calling
-  try {
-    const data = await openaiChat({
-      model: 'gpt-4o-mini',
-      messages: [
-        { role: 'system', content: 'You are a helpful assistant for a collaborative canvas app. Be concise.' },
-        { role: 'user', content: userMessage }
-      ]
-    });
-    const content = data?.choices?.[0]?.message?.content?.toString?.();
-    return content || 'Okay.';
-  } catch (e: any) {
-    return `Agent unavailable: ${e?.message || 'unknown error'}`;
-  }
+  // For now, just call proxy chat; tool-calls will be added later
+  return await chatComplete(userMessage);
 }
 
+// Tool-calling message handler used by the queue processor
+// Returns final assistant content plus any commandIds emitted by tool wrappers
 export async function handleUserMessageWithTools(
   userMessage: string,
-  canvasId: string,
-  conversation: ChatMessage[] = []
-): Promise<string> {
-  const messages: ChatMessage[] = [
-    { role: 'system', content: getSystemPrompt() },
-    ...conversation.map(m => ({ role: m.role, content: m.content } as ChatMessage)),
-    { role: 'user', content: userMessage }
-  ];
+  canvasId: string = 'main',
+  conversationHistory: Array<{ role: 'user' | 'assistant'; content: string }> = []
+): Promise<{ content: string; commandIds?: string[]; errors?: string[] }> {
+  const system = {
+    role: 'system',
+    content:
+      'You are a helpful AI assistant that can manipulate a collaborative design canvas. When users ask you to create or modify objects, use the provided tool functions. You can also converse concisely.',
+  } as const;
 
-  // First call: allow tool selection
-  const first = await openaiChat({ model: 'gpt-4o-mini', messages, tools: toolSchemas, tool_choice: 'auto' });
-  const msg = first?.choices?.[0]?.message as any;
-  const toolCalls: any[] = Array.isArray(msg?.tool_calls) ? msg.tool_calls : [];
+  const messages: any[] = [system, ...conversationHistory, { role: 'user', content: userMessage }];
 
-  if (toolCalls.length === 0) {
-    const content = (msg?.content || '').toString?.();
-    return content || 'Done.';
+  // Call the proxy with function-calling enabled
+  const first = await fetch('/api/openai-proxy', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'gpt-4o-mini', messages, tools: toolSchemas, tool_choice: 'auto' }),
+  });
+  if (!first.ok) {
+    return { content: `Agent unavailable: ${first.status}` };
+  }
+  const firstData = await first.json();
+  const firstMsg = firstData?.choices?.[0]?.message || {};
+
+  const commandIds: string[] = [];
+  const errors: string[] = [];
+
+  // Map tool names to implementations (direct correspondence)
+  const toolMap: Record<string, (args: any) => Promise<any>> = {
+    createRectangle: async (a) => await aiCreateRectangle(a.x, a.y, a.width, a.height, a.fill, canvasId, a.rotation),
+    createCircle: async (a) => await aiCreateCircle(a.x, a.y, a.radius, a.fill, canvasId),
+    createText: async (a) => await aiCreateText(a.text, a.x, a.y, a.fontSize, a.fill, canvasId),
+    moveObject: async (a) => await aiMoveObject(a.objectId, a.x, a.y, canvasId),
+    resizeObject: async (a) => await aiResizeObject(a.objectId, a.width, a.height, canvasId),
+    resizeCircle: async (a) => await aiResizeCircle(a.objectId, a.radius, canvasId),
+    resizeText: async (a) => await aiResizeText(a.objectId, a.fontSize, canvasId),
+    rotateObject: async (a) => await aiRotateObject(a.objectId, a.degrees, canvasId),
+    deleteObject: async (a) => await aiDeleteObject(a.objectId, canvasId),
+    arrangeHorizontal: async (a) => await aiArrangeHorizontal(a.objectIds, a.spacing, canvasId),
+    arrangeVertical: async (a) => await aiArrangeVertical(a.objectIds, a.spacing, canvasId),
+    arrangeGrid: async (a) => await aiArrangeGrid(a.objectIds, a.cols, a.spacing, canvasId),
+    distributeEvenly: async (a) => await aiDistributeEvenly(a.objectIds, a.axis, canvasId),
+    getCanvasState: async (_a) => await aiGetCanvasState(canvasId),
+    getObjectsByDescription: async (a) => await aiGetObjectsByDescription(a.description, canvasId),
+    getViewportCenter: async (_a) => await aiGetViewportCenter(),
+    undoLastCommand: async (_a) => await undoLastCommand(canvasId),
+    undoLastNCommands: async (a) => await undoLastNCommands(canvasId, a.n),
+    getCommandHistory: async (a) => await aiGetCommandHistory(canvasId, a.n ?? 20),
+  };
+
+  // If there are tool calls, execute them and send results back
+  if (Array.isArray(firstMsg.tool_calls) && firstMsg.tool_calls.length > 0) {
+    const toolResults: any[] = [];
+    for (const call of firstMsg.tool_calls) {
+      try {
+        const name = call?.function?.name as string;
+        const rawArgs = call?.function?.arguments || '{}';
+        const args = JSON.parse(rawArgs);
+        const fn = toolMap[name];
+        if (!fn) {
+          errors.push(`Unknown function: ${name}`);
+          toolResults.push({ tool_call_id: call.id, role: 'tool', name, content: JSON.stringify({ success: false, error: 'Unknown function' }) });
+          continue;
+        }
+        const result = await fn(args);
+        if (result && typeof result.commandId === 'string') commandIds.push(result.commandId);
+        if (result && result.success === false && result.error) errors.push(result.error);
+        toolResults.push({ tool_call_id: call.id, role: 'tool', name, content: JSON.stringify(result ?? {}) });
+      } catch (e: any) {
+        errors.push(e?.message || 'Tool execution failed');
+        toolResults.push({ tool_call_id: call.id, role: 'tool', name: call?.function?.name, content: JSON.stringify({ success: false, error: e?.message || 'Tool execution failed' }) });
+      }
+    }
+
+    // Ask the model to produce a final concise acknowledgement using tool results
+    const followupMessages: any[] = [
+      ...messages,
+      { role: 'assistant', content: null, tool_calls: firstMsg.tool_calls },
+      ...toolResults,
+    ];
+    const second = await fetch('/api/openai-proxy', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'gpt-4o-mini', messages: followupMessages }),
+    });
+    if (!second.ok) {
+      return { content: (errors.length ? `Some operations failed: ${errors.join(' • ')}` : 'Done.'), commandIds, errors };
+    }
+    const secondData = await second.json();
+    const finalMsg = secondData?.choices?.[0]?.message?.content || '';
+    return { content: String(finalMsg || '').trim(), commandIds, errors };
   }
 
-  // Guardrails: check for mass deletions and extreme resizes before executing
-  try {
-    const deletes = toolCalls.filter(c => c?.function?.name === 'deleteObject');
-    if (deletes.length > 3) {
-      return `You're deleting ${deletes.length} objects. Should I proceed?`;
-    }
-    const resizes = toolCalls.filter(c => c?.function?.name === 'resizeObject');
-    if (resizes.length > 0) {
-      const state = await aiGetCanvasState(canvasId);
-      const map = new Map(state.map((o: any) => [o.id, o] as const));
-      let needsClarify = false;
-      for (const r of resizes) {
-        try {
-          const args = r.function?.arguments ? JSON.parse(r.function.arguments) : {};
-          const o = map.get(String(args.objectId));
-          if (!o) continue;
-          const newW = Number(args.width);
-          const newH = Number(args.height);
-          const curW = Number((o as any).width || 0);
-          const curH = Number((o as any).height || 0);
-          if (curW > 0 && newW > curW * 3) { needsClarify = true; break; }
-          if (curH > 0 && newH > curH * 3) { needsClarify = true; break; }
-        } catch { /* ignore */ }
-      }
-      if (needsClarify) {
-        return 'That resize is more than 3x; should I proceed?';
-      }
-    }
-  } catch { /* best-effort guardrails */ }
-
-  // Execute tools
-  const toolResults: ChatMessage[] = [];
-  for (const call of toolCalls) {
-    try {
-      const fnName = call.function?.name as string;
-      const args = call.function?.arguments ? JSON.parse(call.function.arguments) : {};
-      const result = await executeTool(fnName, args, canvasId);
-      toolResults.push({ role: 'tool', tool_call_id: call.id, name: fnName, content: JSON.stringify(result) });
-    } catch (err: any) {
-      toolResults.push({ role: 'tool', tool_call_id: call.id, name: call.function?.name, content: JSON.stringify({ success: false, error: err?.message || 'Execution failed' }) });
-    }
-  }
-
-  // Second call: generate final response using tool results
-  const followupMessages: any[] = [
-    ...messages,
-    { role: 'assistant', content: null, tool_calls: toolCalls },
-    ...toolResults
-  ];
-  const second = await openaiChat({ model: 'gpt-4o-mini', messages: followupMessages });
-  const content = second?.choices?.[0]?.message?.content?.toString?.();
-  return content || 'Done.';
+  // No tools — return assistant content
+  const content = String(firstMsg?.content || '').trim();
+  return { content: content || 'Done.' };
 }
+
 

@@ -203,14 +203,15 @@ This project includes a client-side AI agent that can create and manipulate canv
 - `Undo the last 3`
 
 ### OpenAI Proxy
-- Vercel API route: `/api/openai-proxy` (uses `OPENAI_API_KEY` only).
-- Client helper: `src/ai/openaiClient.ts` → `chatComplete()`.
+- Vercel API route: `/api/openai-proxy` (non-streaming). Uses `OPENAI_API_KEY`.
+- Client helper: `src/ai/openaiClient.ts` → `chatComplete()`; tool-calling via `src/ai/messageHandler.ts`.
+- Timeout & retries: 10s request timeout with one retry on 429/5xx in `messageHandler`.
 - Tool schemas: `src/ai/toolSchemas.ts` aligned with implemented tools (including `resizeCircle` and `resizeText`).
-- Message handler: `src/ai/messageHandler.ts` → `handleUserMessageWithTools()` (function calling + tool result follow-up).
+- Message handler: `src/ai/messageHandler.ts` → `handleUserMessageWithTools()` returns `{ content, commandIds, errors }`.
 
 ### Undo & Command History
 - Logger: `src/ai/history.ts`
-- Each wrapper logs an entry with `objectsCreated/Modified/Deleted` and `previousStates` for undo.
+- Each wrapper logs an entry with `objectsCreated/Modified/Deleted` and `previousStates` for undo, returning `commandId` linked into chat messages.
 - Queue supports `undo last` and `undo last N`.
 
 ### Tool Schemas (function-calling)
@@ -240,7 +241,20 @@ npx vitest
 ```
 
 - Unit: `__tests__/messageHandler.unit.test.ts` — validates tool-calling flow (no-tool path, createRectangle call, clarify on >3 deletions).
-- Integration: `__tests__/queueProcessor.integration.test.ts` — stubs Firestore and OpenAI proxy; simulates a queued command and ensures processing completes without errors.
+- Integration: `__tests__/queueProcessor.integration.test.ts` — stubs Firestore and OpenAI proxy; verifies:
+  - Queue lease/lock (single processor via lease doc with TTL/heartbeat)
+  - Typing placeholder (“Working on it…”) during execution
+  - `commandIds` linkage in final AI chat message
+  - Processing completes without errors
+
+### Queue Lease/Lock
+- Lease doc: `commandQueue/{canvasId}/lease`
+- Fields: `holderId`, `expiresAt`, `updatedAt`
+- Policy: 15s TTL, 5s heartbeat. If lease expires, another client may take over.
+
+### Selection & Bounds
+- Selection-by-description: simple rules (type + normalized color + rough location).
+- Bounds: validation-first. No silent clamping; invalid positions/sizes return errors with guidance.
 
 ### Deployment
 Build and deploy to Vercel:

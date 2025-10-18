@@ -38,7 +38,7 @@ describe('messageHandler tool-calling', () => {
   it('returns assistant content when no tool calls', async () => {
     global.fetch = vi.fn().mockResolvedValueOnce({ ok: true, json: async () => ({ choices: [{ message: { content: 'Hello' } }] }) });
     const res = await handleUserMessageWithTools('hi', 'main', [] as any);
-    expect(res).toBe('Hello');
+    expect(res.content).toBe('Hello');
   });
 
   it('executes a single createRectangle tool call and returns final response', async () => {
@@ -48,20 +48,24 @@ describe('messageHandler tool-calling', () => {
       // Second call returns assistant content
       .mockResolvedValueOnce({ ok: true, json: async () => ({ choices: [{ message: { content: 'Created a red rectangle.' } }] }) });
     const res = await handleUserMessageWithTools('create a red rectangle', 'main', [] as any);
-    expect(res).toMatch(/Created/i);
+    expect(res.content).toMatch(/Created/i);
     expect((global.fetch as any).mock.calls.length).toBe(2);
   });
 
-  it('asks for clarification when >3 deleteObject tool calls', async () => {
+  it('executes multiple deleteObject tool calls and returns final response', async () => {
     const tool_calls = Array.from({ length: 4 }).map((_, i) => ({ id: `d${i}`, function: { name: 'deleteObject', arguments: JSON.stringify({ objectId: `o${i}` }) } }));
-    global.fetch = vi.fn().mockResolvedValueOnce({ ok: true, json: async () => ({ choices: [{ message: { tool_calls } }] }) });
+    global.fetch = vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ choices: [{ message: { tool_calls } }] }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ choices: [{ message: { content: 'Deleted 4 objects.' } }] }) });
     const res = await handleUserMessageWithTools('delete many', 'main', [] as any);
-    expect(res).toMatch(/deleting 4 objects/i);
+    expect(res.content).toMatch(/Deleted 4 objects/i);
+    expect(Array.isArray(res.commandIds)).toBe(true);
   });
 
   afterAll(() => {
     global.fetch = originalFetch;
   });
 });
+
 
 

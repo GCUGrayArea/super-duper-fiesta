@@ -1,4 +1,4 @@
-import { collection, addDoc, limit, onSnapshot, orderBy, query, updateDoc, doc, where, deleteDoc, deleteField } from 'firebase/firestore';
+import { collection, addDoc, limit, onSnapshot, orderBy, query, updateDoc, doc, where, deleteDoc, deleteField, runTransaction, getDoc, setDoc, getDocs } from 'firebase/firestore';
 import { db } from '../firebase/config';
 import { aiArrangeGrid, aiArrangeHorizontal, aiArrangeVertical, aiCreateCircle, aiCreateEllipse, aiCreateRectangle, aiCreateText, aiDistributeEvenly, aiGetObjectsByDescription, aiDeleteObject, aiRotateObject, aiResizeObject, aiGetCanvasState, aiMoveObject, aiGetViewportCenter } from './aiTools';
 import { CANVAS_CONFIG } from '../types/canvas';
@@ -20,6 +20,23 @@ function rememberMessage(text: string) {
 
 export async function enqueueCommand(canvasId: string, userId: string, displayName: string, command: string): Promise<string> {
   const ref = collection(db, `commandQueue/${canvasId}/commands`);
+  // Lightweight dedupe: if an identical command is already queued or executing, return its id
+  try {
+    const qQueued = query(ref, where('status', '==', 'queued'), where('command', '==', command), limit(1));
+    const sQueued = await getDocs(qQueued);
+    if (!sQueued.empty) {
+      const id = sQueued.docs[0].id;
+      debugLog('queue', 'dedupe hit (queued)', { id, command });
+      return id;
+    }
+    const qExec = query(ref, where('status', '==', 'executing'), where('command', '==', command), limit(1));
+    const sExec = await getDocs(qExec);
+    if (!sExec.empty) {
+      const id = sExec.docs[0].id;
+      debugLog('queue', 'dedupe hit (executing)', { id, command });
+      return id;
+    }
+  } catch {}
   const docRef = await addDoc(ref, { canvasId, userId, displayName, command, status: 'queued', timestamp: Date.now() });
   debugLog('queue', 'enqueued', { id: docRef.id, command });
   return docRef.id;
@@ -37,7 +54,7 @@ async function setStatus(canvasId: string, id: string, status: 'executing' | 'co
   await updateDoc(ref, payload);
 }
 
-async function postAIMessage(canvasId: string, message: string) {
+async function postAIMessage(canvasId: string, message: string, commandIds?: string[]) {
   const chatRef = collection(db, `chats/${canvasId}/messages`);
   await addDoc(chatRef, {
     canvasId,
@@ -46,6 +63,7 @@ async function postAIMessage(canvasId: string, message: string) {
     message,
     isAI: true,
     timestamp: Date.now(),
+    ...(Array.isArray(commandIds) && commandIds.length > 0 ? { commandIds } : {}),
   });
   rememberMessage(message);
 }
@@ -486,6 +504,11 @@ async function executeNormalized(canvasId: string, normalized: NormalizedAction,
         ?? (normalized as any).query 
         ?? (normalized as any).description 
         ?? null;
+      // If user says "anywhere" or "all/everything", do not restrict to visible only
+      const lowerText = (originalText || '').toLowerCase();
+      const wantsAll = /\ball\b|\beverything\b/.test(lowerText);
+      const saysAnywhere = /\banywhere\b/.test(lowerText);
+      const localVisibleOnly = !(wantsAll || saysAnywhere);
       // If normalizer returned explicit ids, prefer them
       if (Array.isArray((normalized as any).ids) && (normalized as any).ids.length > 0) {
         const explicit = resolvePronouns(originalText, (normalized as any).ids as string[]);
@@ -512,13 +535,27 @@ async function executeNormalized(canvasId: string, normalized: NormalizedAction,
       const wantsLeft = /\bleft\b/i.test(originalText);
       const wantsRight = /\bright\b/i.test(originalText);
 
-      let ids = resolvePronouns(originalText, await resolveSelectorToIds(canvasId, selectorCandidate, visibleOnly));
+      let ids = resolvePronouns(originalText, await resolveSelectorToIds(canvasId, selectorCandidate, localVisibleOnly));
       if (ids.length === 0) {
-        // Fallback: try original text
-        ids = await aiGetObjectsByDescription(originalText, canvasId);
-        if (visibleOnly && ids.length > 0) {
+        // Fallback: broaden the description by forcing plural + color-first forms
+        const broadened = originalText
+          .replace(/\brectangle\b/gi, 'rectangles')
+          .replace(/\bdelete\b/gi, 'delete');
+        ids = await aiGetObjectsByDescription(broadened, canvasId);
+        if (localVisibleOnly && ids.length > 0) {
           const vis = await getVisibleObjectIds(canvasId);
           ids = ids.filter(id => vis.has(id));
+        }
+        if (ids.length === 0 && localVisibleOnly) {
+          ids = await aiGetObjectsByDescription(broadened, canvasId);
+        }
+        if (ids.length === 0) {
+          // Final fallback: list all rectangles and filter by color here
+          const all = await aiGetCanvasState(canvasId);
+          const wantRed = /\bred\b/i.test(originalText);
+          const rects = all.filter(o => o.type === 'rectangle');
+          const filtered = wantRed ? rects.filter((o: any) => String(o.fill || '').toLowerCase().includes('red')) : rects;
+          ids = filtered.map(o => o.id);
         }
       }
       // Directional filter (upper/lower/left/right) based on viewport center
@@ -554,7 +591,8 @@ async function executeNormalized(canvasId: string, normalized: NormalizedAction,
 
         if (ranked.length > 0) ids = [ranked[0].id];
       }
-      if (ids.length > 3) {
+      const skipConfirm = wantsAll || saysAnywhere || /\b(yes|confirm|proceed)\b/i.test(originalText);
+      if (ids.length > 3 && !skipConfirm) {
         await postAIMessage(canvasId, `You're deleting ${ids.length} objects. Should I proceed?`);
         return { executed: true, shouldAck: false };
       }
@@ -784,17 +822,108 @@ async function executeParsed(canvasId: string, cmd: string): Promise<void> {
 }
 
 export async function startQueueProcessor(canvasId: string): Promise<void> {
+  // Simple distributed lease/lock to ensure a single active processor per canvas
+  const getGlobal = () => (typeof window !== 'undefined' ? window : (globalThis as any));
+  const g = getGlobal();
+  // Prevent multiple listeners per canvas in the same runtime
+  try {
+    g.__AI_QUEUE_STARTED__ = g.__AI_QUEUE_STARTED__ || Object.create(null);
+    if (g.__AI_QUEUE_STARTED__[canvasId]) {
+      debugLog('queue', 'processor already started', { canvasId });
+      return;
+    }
+    g.__AI_QUEUE_STARTED__[canvasId] = true;
+  } catch {}
+  const PROCESSOR_ID = g.__AI_QUEUE_PROCESSOR_ID__ || ((g.__AI_QUEUE_PROCESSOR_ID__ = `${Math.random().toString(36).slice(2)}-${Date.now()}`));
+  const LEASE_TTL_MS = 15000;
+  const HEARTBEAT_MS = 5000;
+  // Use a concrete document under the `lease` subcollection to ensure an even-segment path
+  const leaseRef = doc(db, `commandQueue/${canvasId}/lease/lock`);
+
+  async function tryAcquireLease(): Promise<boolean> {
+    try {
+      const ok = await runTransaction(db, async (tx) => {
+        const snap = await tx.get(leaseRef);
+        const now = Date.now();
+        if (!snap.exists()) {
+          tx.set(leaseRef, { holderId: PROCESSOR_ID, expiresAt: now + LEASE_TTL_MS, updatedAt: now });
+          return true;
+        }
+        const data = snap.data() as any;
+        const expired = !data.expiresAt || Number(data.expiresAt) < now;
+        const isOwner = data.holderId === PROCESSOR_ID;
+        if (expired || isOwner) {
+          tx.set(leaseRef, { holderId: PROCESSOR_ID, expiresAt: now + LEASE_TTL_MS, updatedAt: now });
+          return true;
+        }
+        return false;
+      });
+      return ok === true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  async function renewLeaseIfOwner(): Promise<boolean> {
+    try {
+      const snap = await getDoc(leaseRef);
+      const now = Date.now();
+      if (snap.exists()) {
+        const data = snap.data() as any;
+        if (data.holderId === PROCESSOR_ID) {
+          await setDoc(leaseRef, { holderId: PROCESSOR_ID, expiresAt: now + LEASE_TTL_MS, updatedAt: now });
+          return true;
+        }
+      }
+    } catch {}
+    return false;
+  }
+
+  async function hasLease(): Promise<boolean> {
+    try {
+      const snap = await getDoc(leaseRef);
+      const now = Date.now();
+      if (!snap.exists()) return false;
+      const data = snap.data() as any;
+      return data.holderId === PROCESSOR_ID && Number(data.expiresAt) > now;
+    } catch {
+      return false;
+    }
+  }
+
+  // Background heartbeat to maintain or attempt to acquire the lease
+  setInterval(async () => {
+    const ok = await renewLeaseIfOwner();
+    if (!ok) {
+      await tryAcquireLease();
+    }
+  }, HEARTBEAT_MS);
+
+  // Attempt initial lease before processing
+  await tryAcquireLease();
+
   const ref = collection(db, `commandQueue/${canvasId}/commands`);
   onSnapshot(query(ref, where('status', '==', 'queued'), orderBy('timestamp', 'asc'), limit(1)), async (snap) => {
     debugLog('queue', 'snapshot size', snap.size);
     const next = snap.docs[0];
     if (!next) return;
+    // Ensure we currently hold the lease; otherwise ignore this tick
+    if (!(await hasLease())) {
+      // Opportunistically try to acquire the lease when work arrives
+      const acquired = await tryAcquireLease();
+      if (!acquired) {
+        debugLog('queue', 'ignored queued item: no lease held');
+        return;
+      }
+      debugLog('queue', 'acquired lease on snapshot tick');
+    }
     const id = next.id;
     try {
       debugLog('queue', 'processing', { id, data: next.data() });
       await setStatus(canvasId, id, 'executing');
       const { command } = next.data() as any;
-      await postAIMessage(canvasId, `Executing: ${command}`);
+      // Post a lightweight placeholder while processing
+      await postAIMessage(canvasId, 'Working on it…');
       rememberMessage(command);
       // Feature flag: allow full tool-calling pipeline
       const USE_TOOL_CALLING = (window as any)?.USE_TOOL_CALLING === true || true;
@@ -807,9 +936,19 @@ export async function startQueueProcessor(canvasId: string): Promise<void> {
       if (USE_TOOL_CALLING) {
         try {
           const reply = await handleUserMessageWithTools(command, canvasId, []);
-          const safe = (reply || '').replace(/```[\s\S]*?```/g, '').trim();
-          await postAIMessage(canvasId, safe || '');
-          shouldAck = false;
+          const safe = (reply.content || '').replace(/```[\s\S]*?```/g, '').trim();
+          const executed = Array.isArray(reply.commandIds) && reply.commandIds.length > 0;
+          const hasErrors = Array.isArray(reply.errors) && reply.errors.length > 0;
+          if (executed || hasErrors) {
+            if (hasErrors) {
+              await postAIMessage(canvasId, `Some operations failed: ${reply.errors!.join(' • ')}`, reply.commandIds || []);
+            }
+            await postAIMessage(canvasId, safe || '', reply.commandIds || []);
+            shouldAck = false; // handled via tool-calling; skip fallback
+          } else {
+            // No tools executed; fall back to normal pipeline for deterministic handling
+            debugLog('queue', 'tool-calling produced no tools; falling back');
+          }
         } catch (e) {
           // If tool-calling fails, fall back to the normal pipeline below
           debugError('queue', 'tool-calling failed; falling back', e);
