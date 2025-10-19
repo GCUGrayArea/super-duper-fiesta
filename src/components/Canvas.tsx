@@ -241,6 +241,31 @@ export const Canvas: React.FC<CanvasProps> = ({
     }
   }, [dispatch, user, syncObject]);
 
+  // Double-click selection box to auto-size text to fit content
+  const handleTransformerDblClick = useCallback(async () => {
+    if (!user) return;
+    const transformer = transformerRef.current;
+    if (!transformer) return;
+    const nodes = transformer.nodes();
+    if (!nodes || nodes.length !== 1) return;
+    const node = nodes[0] as any;
+    const objectType = node.getAttr('objectType');
+    if (objectType !== 'text') return;
+    const id = node.getAttr('objectId') as string;
+    // Measure natural text size using a temporary Konva.Text instance
+    const textValue: string = typeof node.text === 'function' ? node.text() : (node.attrs?.text || '');
+    const fontSize: number = typeof node.fontSize === 'function' ? node.fontSize() : (node.attrs?.fontSize || 16);
+    const fontFamily: string | undefined = typeof node.fontFamily === 'function' ? node.fontFamily() : node.attrs?.fontFamily;
+    const measurer = new Konva.Text({ text: textValue, fontSize, fontFamily });
+    const rect = measurer.getClientRect();
+    measurer.destroy();
+    const width = Math.max(1, Math.round(rect.width));
+    const height = Math.max(1, Math.round(rect.height));
+    const updates: any = { width, height };
+    dispatch(updateObject({ id, updates, userId: user.uid }));
+    try { await syncObject(id, updates); } catch (e) { console.error('Failed to sync auto-size:', e); }
+  }, [dispatch, syncObject, user]);
+
   // Begin in-place text edit
   const beginTextEdit = useCallback((t: TextObject) => {
     // Compute screen coordinates from world using current stage transform
@@ -252,7 +277,13 @@ export const Canvas: React.FC<CanvasProps> = ({
   const commitTextEdit = useCallback(async () => {
     if (!user || !textEdit) return;
     const { id, value } = textEdit;
-    const updates: any = { text: value };
+    // Measure text to auto-size the box on commit
+    const measurer = new Konva.Text({ text: value, fontSize: 16 });
+    const rect = measurer.getClientRect();
+    measurer.destroy();
+    const width = Math.max(1, Math.round(rect.width));
+    const height = Math.max(1, Math.round(rect.height));
+    const updates: any = { text: value, width, height };
     dispatch(updateObject({ id, updates, userId: user.uid }));
     try { await syncObject(id, updates); } catch (e) { console.error('Failed to sync text edit:', e); }
     setTextEdit(null);
@@ -677,7 +708,11 @@ export const Canvas: React.FC<CanvasProps> = ({
                 fontSize={t.fontSize}
                 fill={t.fill}
                 rotation={t.rotation}
-                onDblClick={() => beginTextEdit(t)}
+                onDblClick={(e: any) => {
+                  // Only trigger edit when double-clicking inside glyph area, not Transformer
+                  const target = e?.target as any;
+                  if (target && target.className === 'Text') beginTextEdit(t);
+                }}
                 listening
               />
             );
@@ -696,6 +731,7 @@ export const Canvas: React.FC<CanvasProps> = ({
               return newBox;
             }}
             onTransformEnd={handleTransformEnd}
+            onDblClick={handleTransformerDblClick}
           />
           {isMarquee && marqueeStart && marqueeEnd && (
             <Rect

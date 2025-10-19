@@ -953,6 +953,7 @@ export async function startQueueProcessor(canvasId: string): Promise<void> {
       debugLog('queue', 'processing', { id, data: next.data() });
       await setStatus(canvasId, id, 'executing');
       const { command } = next.data() as any;
+      const startedAt = Date.now();
       // Post a lightweight placeholder while processing
       await postAIMessage(canvasId, 'Working on it…');
       rememberMessage(command);
@@ -988,6 +989,8 @@ export async function startQueueProcessor(canvasId: string): Promise<void> {
 
       if (USE_TOOL_CALLING && shouldAck === false) {
         await setStatus(canvasId, id, 'complete');
+        // Ensure typing flag is cleared even on early return
+        try { await setDoc(doc(db, `chats/${canvasId}/meta/typing`), { isTyping: false, updatedAt: Date.now() }); } catch {}
         // Auto-remove after 5s
         setTimeout(async () => { debugLog('queue', 'deleting processed command', { id }); await deleteDoc(doc(db, `commandQueue/${canvasId}/commands`, id)); }, 5000);
         return;
@@ -1044,16 +1047,22 @@ export async function startQueueProcessor(canvasId: string): Promise<void> {
                 synthesizedForCommand.add(id);
               const m = lower.match(/(\d{1,4})\s*(px|pixels)?\s*(apart|spacing)?/);
               const spacing = m ? Math.max(1, Math.min(1000, Number(m[1]) || 16)) : 24;
+              // Support variable counts like "with 6 items" or "with ten items"
+              const countMatch = lower.match(/with\s+(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\s+(item|items)/);
+              const wordToNum: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
+              const raw = countMatch ? countMatch[1] : '';
+              const parsed = raw && isNaN(Number(raw)) ? (wordToNum[raw] || 4) : Number(raw || 4);
+              const count = Math.max(1, Math.min(10, parsed || 4));
               const center = aiGetViewportCenter();
-              const labels = ['Home', 'About', 'Products', 'Contact'];
+              const labels = Array.from({ length: count }, (_, i) => `Item ${i + 1}`);
               const ids: string[] = [];
               for (const label of labels) {
                 const res = await aiCreateText(label, Math.max(0, Math.round(center.x)), Math.max(0, Math.round(center.y)), 16, '#000', canvasId);
                 if (res?.objectId) ids.push(res.objectId);
               }
-              if (ids.length > 1) {
+              if (ids.length > 0) {
                 try { await aiArrangeHorizontal(ids, spacing, canvasId); } catch {}
-                try { await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'batchCreate', parameters: { source: 'navbarFallback' }, objectsCreated: ids, status: 'success' }); } catch {}
+                try { await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'batchCreate', parameters: { source: 'navbarFallback', count }, objectsCreated: ids, status: 'success' }); } catch {}
               }
               }
             }
@@ -1119,6 +1128,18 @@ export async function startQueueProcessor(canvasId: string): Promise<void> {
           await postAIMessage(canvasId, `Done: ${command}`);
         }
       }
+      // Dev-only performance guardrail: warn if above thresholds
+      try {
+        // @ts-ignore vite injects import.meta.env
+        const isDev = typeof import.meta !== 'undefined' && (import.meta as any).env && (import.meta as any).env.DEV;
+        if (isDev) {
+          const elapsedMs = Date.now() - startedAt;
+          const threshold = classification === 'complex' ? 5000 : 2000;
+          if (elapsedMs > threshold) {
+            await postAIMessage(canvasId, `(dev) Slow command: ${Math.round(elapsedMs)}ms (target < ${threshold}ms)`);
+          }
+        }
+      } catch {}
       // Auto-remove after short delay (5s retention)
       setTimeout(async () => { debugLog('queue', 'deleting processed command', { id }); await deleteDoc(doc(db, `commandQueue/${canvasId}/commands`, id)); }, 5000);
     } catch (err: any) {

@@ -108,37 +108,59 @@ Aligned with PRD_AI.md and decisions provided. Priority: Start with Section 11 (
 - [x] Update README with PR4 behaviors (proxy usage, logging, undo, selection)
 
 ### PR5 – Scope and Tasks
-- [ ] Implement meta-driven typing indicator
+ - [x] Implement meta-driven typing indicator
   - Use `chats/{canvasId}/meta` doc with `isTyping: boolean` toggled by `startQueueProcessor` during execution
   - Update `src/components/ChatWindow.tsx` to subscribe to meta and remove the local 1.5s timer
   - Integration test: indicator persists while queue item is executing and clears after completion/failure
-- [ ] Auto-remove queue items
+ - [x] Auto-remove queue items
   - Remove failed items after 10s; remove all other completed items after 5s in `src/ai/queueProcessor.ts`
   - Verify behavior with multiple rapid commands
-- [ ] CommandQueue UI: show failures and ordering note
+ - [x] CommandQueue UI: show failures and ordering note
   - Include `failed` items in the query and render error state with `errorMessage`
   - Keep oldest at the top (ascending timestamp) since the list appears under chat
   - Add an inline comment explaining how to reverse order if the component position changes
-- [ ] Viewport-aware defaults for tool-calling
+ - [x] Viewport-aware defaults for tool-calling
   - Wire `aiGetViewportCenter()` to Redux viewport so created shapes default to current view center
   - Ensure `messageHandler` create defaults use the updated center
   - Unit test to assert centered placement within viewport
-- [ ] Comprehensive failure logging with redaction
+ - [x] Comprehensive failure logging with redaction
   - In all `aiTools` wrappers, log failures to `aiCommands` with `status: 'failed'` and `errorMessage`
   - Redact text payloads: when logging `parameters`, replace any `text` fields with `[redacted]`
   - Tests for both validation errors (bounds/sizes/not found) and runtime exceptions
-- [ ] Ellipse support for the agent
+ - [x] Ellipse support for the agent
   - Expose `createEllipse` in `src/ai/toolSchemas.ts` and map it in `messageHandler`
   - Ensure arrangement and selection logic treat ellipse via the existing circle bounding-box model
   - Tests: create, resize (via width/height), arrange
-- [ ] Undo UX messaging
+ - [x] Undo UX messaging
   - When undo operations return false (no history), post "No previous commands to undo." in chat
   - Test for both `undoLast` and `undoLastN`
-- [ ] Complex command templates
+ - [x] Complex command templates
   - Add deterministic templates for: login form, navigation bar (4 items), and card layout
   - Center on viewport, apply default sizes/colors, and arrange using existing layout helpers
   - Integration tests matching PRD scenarios (counts, arrangement, positioning)
-- [ ] Cloud Function echo
+ - [x] Cloud Function echo
   - Comment out the echo handler in `functions/src/index.ts` to avoid duplicate/noisy messages
-- [ ] Documentation
+ - [x] Documentation
   - Update README with: typing indicator (meta), auto-removal timings, failure logging + redaction, ellipse tool, complex command templates, and viewport-aware defaults
+
+### PR6 – Scope and Tasks
+ - [x] Failure logging coverage
+   - [x] Add failed log entries for `aiCreateRectangle`, `aiCreateCircle`, `aiCreateEllipse` with `status: 'failed'` and `errorMessage`; redact `text` fields in `parameters`.
+   - [x] Unit tests for validation errors; surface aggregated errors in chat.
+ - [x] Deterministic complex templates (minimal defaults)
+   - [x] Login form template (3 elements), centered, vertical arrangement.
+   - [x] Card layout template (title, image rect, description), centered, vertical.
+   - [x] Navigation bar variable counts; spacing extraction; horizontal arrangement.
+   - [x] Integration tests for counts/arrangement.
+ - [x] Viewport-centered defaults tests
+   - [x] Assert create defaults use current Redux viewport.
+ - [x] Error handling policy alignment
+   - [x] Reject invalid/out-of-bounds with clear errors; no clamping.
+ - [x] Multi-user interaction tests
+   - [x] Shared chat, FIFO queue, typing indicator accuracy, auto-removal timings.
+ - [x] Performance guardrails (dev-only)
+   - [x] Lightweight timing logs and slow-command warnings in dev.
+ - [x] Text auto-size on edit commit (QoL)
+   - [x] Auto-size width/height to content on Enter/blur; sync persisted.
+ - [x] Documentation
+   - [x] README updated with PR6 enhancements.

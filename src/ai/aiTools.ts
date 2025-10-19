@@ -1,4 +1,5 @@
 import { CANVAS_CONFIG, CanvasObject } from '../types/canvas';
+import { store } from '../store';
 import { createRectangle, createCircle, createText } from '../utils/canvasObjects';
 import { arrangeHorizontal, arrangeVertical, arrangeGrid, distributeEvenly } from '../utils/arrangement';
 import { 
@@ -67,6 +68,7 @@ export async function aiCreateRectangle(
     return { success: true, objectId: rect.id, commandId };
   } catch (err: any) {
     debugError('aiTools', 'createRectangle failed', err);
+    try { await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'createRectangle', parameters: { x, y, width, height, fill }, status: 'failed', errorMessage: err?.message || 'Failed to create rectangle' }); } catch {}
     return { success: false, error: err?.message || 'Failed to create rectangle' };
   }
 }
@@ -92,6 +94,7 @@ export async function aiCreateCircle(
     return { success: true, objectId: circle.id, commandId };
   } catch (err: any) {
     debugError('aiTools', 'createCircle failed', err);
+    try { await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'createCircle', parameters: { x, y, radius, fill }, status: 'failed', errorMessage: err?.message || 'Failed to create circle' }); } catch {}
     return { success: false, error: err?.message || 'Failed to create circle' };
   }
 }
@@ -117,6 +120,7 @@ export async function aiCreateEllipse(
     return { success: true, objectId: circle.id, commandId };
   } catch (err: any) {
     debugError('aiTools', 'createEllipse failed', err);
+    try { await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'createEllipse', parameters: { x, y, width, height, fill }, status: 'failed', errorMessage: err?.message || 'Failed to create ellipse' }); } catch {}
     return { success: false, error: err?.message || 'Failed to create ellipse' };
   }
 }
@@ -390,9 +394,9 @@ export async function aiGetCanvasState(canvasId: string = DEFAULT_CANVAS_ID): Pr
 
 export function aiGetViewportCenter(): { x: number; y: number } {
   try {
-    // Use current Redux viewport when available to center creations in the user's view
-    const state = (window as any)?.__REDUX_STORE__?.getState?.();
-    const v = state?.canvas?.viewport;
+    // Prefer Redux store when available
+    const state = store.getState?.() || (window as any)?.__REDUX_STORE__?.getState?.();
+    const v = (state as any)?.canvas?.viewport;
     if (v && typeof v.x === 'number' && typeof v.y === 'number') {
       return { x: v.x, y: v.y };
     }

@@ -464,6 +464,7 @@ interface AICommand {
 | **Voice Commands** | Speech-to-text input for AI commands. Phase 6 uses text chat only. |
 | **Persistent Context** | Conversation context persists across page refreshes. Phase 6 stores context in client-side state only. |
 | **Queue Lease/Lock** | Firestore-based distributed lease/lock to coordinate processors. Current PR uses single-client FIFO; lease/lock is a nice-to-have for future robustness. |
+| **Local User Undo (Ctrl+Z)** | Per-user undo for manual canvas actions (create/move/resize/rotate/delete). Requires logging user actions and revert logic. Not in Phase 6 scope. |
 
 ---
 

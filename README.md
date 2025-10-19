@@ -187,6 +187,16 @@ This project includes a client-side AI agent that can create and manipulate canv
 - Undo UX: when there are no commands to undo, the agent posts "No previous commands to undo." in chat.
 - Complex command defaults: login form, navigation bar, and card layout prompts auto-stack vertically if no explicit layout hint is present.
 
+#### PR6 Enhancements
+- Failure logging coverage: create wrappers now log failures to `aiCommands` with `status: 'failed'` and `errorMessage`.
+- Minimal complex templates: deterministic login form and card layout generation rely on default sizes/colors and are arranged/centered.
+- Navigation bar item counts: "nav bar with N items" supported; items arranged horizontally with spacing extraction.
+- Viewport-centered defaults tests: asserts objects are centered on Redux viewport when x/y omitted.
+- Error handling policy: out-of-bounds and invalid params are rejected with clear errors (no clamping).
+- Text auto-size QoL: double-click a selected text’s selection box to auto-size to content.
+- Dev performance guardrails: debug warnings if simple commands >2s or complex >5s (desktop Chrome). Implemented by `startQueueProcessor` posting a `(dev) Slow command: ...ms` message when thresholds are exceeded.
+- Complex default spacing: when generating complex components (login form, nav bar, card layout) and spacing is not specified, default to 24px between elements (otherwise 16px for general arrangements).
+
 ### Validation & Arrangement Scope
 - Resize validation: minimum geometry sizes enforced (`MIN_GEOMETRY_SIZE`), and world-bounds checks prevent sizes/positions exceeding 5000x5000.
 - Circle resize: radius translated to diameter with the same validations.
