@@ -19,8 +19,9 @@ export function CommandQueue({ canvasId }: { canvasId: string }) {
 
   useEffect(() => {
     const ref = collection(db, `commandQueue/${canvasId}/commands`);
-    // Only show queued and executing; newest last for natural bottom-up processing
-    const q = query(ref, where('status', 'in', ['queued', 'executing']), orderBy('timestamp', 'asc'));
+    // Show queued, executing, and failed; keep oldest at the top since this list sits under the chat.
+    // If the component is ever moved above the chat, reverse the order to put newest at the top.
+    const q = query(ref, where('status', 'in', ['queued', 'executing', 'failed']), orderBy('timestamp', 'asc'));
     const unsub = onSnapshot(q, (snap) => {
       const items: QueuedCommand[] = snap.docs.map(d => ({ id: d.id, ...(d.data() as any) }));
       setQueue(items);
@@ -48,17 +49,20 @@ export function CommandQueue({ canvasId }: { canvasId: string }) {
       ) : (
         <div className="space-y-2">
           {rows.map(item => (
-            <div key={item.id} className={`rounded-md border shadow-md p-2 ${item.status === 'executing' ? 'border-yellow-300 bg-yellow-50' : 'border-gray-200 bg-white'}`}>
+            <div key={item.id} className={`rounded-md border shadow-md p-2 ${item.status === 'executing' ? 'border-yellow-300 bg-yellow-50' : item.status === 'failed' ? 'border-red-300 bg-red-50' : 'border-gray-200 bg-white'}`}>
               <div className="flex items-start justify-between">
                 <div className="min-w-0 pr-2 flex items-start space-x-2">
                   <span className="inline-flex w-5 h-5 rounded-full shrink-0" style={{ backgroundColor: calculateUserColor(item.displayName || item.userId || 'user') }} />
                   <div className="min-w-0">
                     <div className="text-[12px] text-gray-600">{item.displayName}</div>
                     <div className="text-sm text-gray-900 truncate">{item.command}</div>
+                    {item.status === 'failed' && item.errorMessage && (
+                      <div className="text-[12px] text-red-700 mt-1 truncate" title={item.errorMessage}>Failed: {item.errorMessage}</div>
+                    )}
                   </div>
                 </div>
                 <div className="text-right shrink-0">
-                  <div className={`text-[11px] font-medium ${item.status === 'executing' ? 'text-yellow-700' : 'text-gray-600'}`}>{item.status}</div>
+                  <div className={`text-[11px] font-medium ${item.status === 'executing' ? 'text-yellow-700' : item.status === 'failed' ? 'text-red-700' : 'text-gray-600'}`}>{item.status}</div>
                   <div className="text-[10px] text-gray-400">{fromNow(item.timestamp)}</div>
                 </div>
               </div>

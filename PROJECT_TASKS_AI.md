@@ -106,3 +106,39 @@ Aligned with PRD_AI.md and decisions provided. Priority: Start with Section 11 (
 - [x] Log all executed tool calls to `aiCommands` (success and failures with errorMessage)
 - [x] Integration tests: chat → queue → tool calls → Firestore sync → chat response
 - [x] Update README with PR4 behaviors (proxy usage, logging, undo, selection)
+
+### PR5 – Scope and Tasks
+- [ ] Implement meta-driven typing indicator
+  - Use `chats/{canvasId}/meta` doc with `isTyping: boolean` toggled by `startQueueProcessor` during execution
+  - Update `src/components/ChatWindow.tsx` to subscribe to meta and remove the local 1.5s timer
+  - Integration test: indicator persists while queue item is executing and clears after completion/failure
+- [ ] Auto-remove queue items
+  - Remove failed items after 10s; remove all other completed items after 5s in `src/ai/queueProcessor.ts`
+  - Verify behavior with multiple rapid commands
+- [ ] CommandQueue UI: show failures and ordering note
+  - Include `failed` items in the query and render error state with `errorMessage`
+  - Keep oldest at the top (ascending timestamp) since the list appears under chat
+  - Add an inline comment explaining how to reverse order if the component position changes
+- [ ] Viewport-aware defaults for tool-calling
+  - Wire `aiGetViewportCenter()` to Redux viewport so created shapes default to current view center
+  - Ensure `messageHandler` create defaults use the updated center
+  - Unit test to assert centered placement within viewport
+- [ ] Comprehensive failure logging with redaction
+  - In all `aiTools` wrappers, log failures to `aiCommands` with `status: 'failed'` and `errorMessage`
+  - Redact text payloads: when logging `parameters`, replace any `text` fields with `[redacted]`
+  - Tests for both validation errors (bounds/sizes/not found) and runtime exceptions
+- [ ] Ellipse support for the agent
+  - Expose `createEllipse` in `src/ai/toolSchemas.ts` and map it in `messageHandler`
+  - Ensure arrangement and selection logic treat ellipse via the existing circle bounding-box model
+  - Tests: create, resize (via width/height), arrange
+- [ ] Undo UX messaging
+  - When undo operations return false (no history), post "No previous commands to undo." in chat
+  - Test for both `undoLast` and `undoLastN`
+- [ ] Complex command templates
+  - Add deterministic templates for: login form, navigation bar (4 items), and card layout
+  - Center on viewport, apply default sizes/colors, and arrange using existing layout helpers
+  - Integration tests matching PRD scenarios (counts, arrangement, positioning)
+- [ ] Cloud Function echo
+  - Comment out the echo handler in `functions/src/index.ts` to avoid duplicate/noisy messages
+- [ ] Documentation
+  - Update README with: typing indicator (meta), auto-removal timings, failure logging + redaction, ellipse tool, complex command templates, and viewport-aware defaults

@@ -20,6 +20,24 @@ export const toolSchemas = [
   {
     type: 'function',
     function: {
+      name: 'createEllipse',
+      description: 'Create an ellipse (circle with distinct width/height)',
+      parameters: {
+        type: 'object',
+        properties: {
+          x: { type: 'number' },
+          y: { type: 'number' },
+          width: { type: 'number' },
+          height: { type: 'number' },
+          fill: { type: 'string' }
+        },
+        required: ['x', 'y', 'width', 'height', 'fill']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
       name: 'createCircle',
       description: 'Create a circle',
       parameters: {

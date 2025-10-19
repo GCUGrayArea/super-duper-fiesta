@@ -1,10 +1,10 @@
-import { collection, addDoc, limit, onSnapshot, orderBy, query, updateDoc, doc, where, deleteDoc, deleteField, runTransaction, getDoc, setDoc, getDocs } from 'firebase/firestore';
+import { collection, addDoc, limit, onSnapshot, orderBy, query, updateDoc, doc, where, deleteDoc, runTransaction, getDoc, setDoc, getDocs } from 'firebase/firestore';
 import { db } from '../firebase/config';
 import { aiArrangeGrid, aiArrangeHorizontal, aiArrangeVertical, aiCreateCircle, aiCreateEllipse, aiCreateRectangle, aiCreateText, aiDistributeEvenly, aiGetObjectsByDescription, aiDeleteObject, aiRotateObject, aiResizeObject, aiGetCanvasState, aiMoveObject, aiGetViewportCenter } from './aiTools';
 import { CANVAS_CONFIG } from '../types/canvas';
 import { store } from '../store';
 import { debugLog, debugError } from '../utils/debug';
-import { undoLastCommand, undoLastNCommands } from './history';
+import { undoLastCommand, undoLastNCommands, logAICommand } from './history';
 import { chatComplete } from './openaiClient';
 import { handleUserMessageWithTools } from './messageHandler';
 
@@ -45,11 +45,9 @@ export async function enqueueCommand(canvasId: string, userId: string, displayNa
 async function setStatus(canvasId: string, id: string, status: 'executing' | 'complete' | 'failed', errorMessage?: string) {
   const ref = doc(db, `commandQueue/${canvasId}/commands`, id);
   const payload: any = { status };
-  if (status === 'failed' && errorMessage) {
-    payload.errorMessage = errorMessage;
-  } else {
-    // Remove errorMessage on non-failed updates
-    payload.errorMessage = deleteField();
+  // Only include errorMessage when failed; avoid undefined values
+  if (status === 'failed') {
+    payload.errorMessage = errorMessage || 'Failed';
   }
   await updateDoc(ref, payload);
 }
@@ -901,6 +899,37 @@ export async function startQueueProcessor(canvasId: string): Promise<void> {
 
   // Attempt initial lease before processing
   await tryAcquireLease();
+  // Per-processor guard to avoid double-synth fallbacks for the same command id
+  const synthesizedForCommand = new Set<string>();
+
+  // One-time cleanup of stale completed/failed commands that missed auto-removal (e.g., processor not running)
+  async function cleanupStaleCommands(): Promise<void> {
+    const now = Date.now();
+    const FAILED_TTL_MS = 10000;
+    const COMPLETE_TTL_MS = 5000;
+    const ref = collection(db, `commandQueue/${canvasId}/commands`);
+    try {
+      const snapFailed = await getDocs(query(ref, where('status', '==', 'failed')));
+      for (const d of snapFailed.docs) {
+        const ts = Number((d.data() as any)?.timestamp || 0);
+        if (now - ts > FAILED_TTL_MS) {
+          try { await deleteDoc(d.ref); } catch (e) { debugError('queue', 'cleanup delete failed (failed)', { id: d.id, error: e }); }
+        }
+      }
+    } catch (e) { debugError('queue', 'cleanup failed status scan', e); }
+    try {
+      const snapComplete = await getDocs(query(ref, where('status', '==', 'complete')));
+      for (const d of snapComplete.docs) {
+        const ts = Number((d.data() as any)?.timestamp || 0);
+        if (now - ts > COMPLETE_TTL_MS) {
+          try { await deleteDoc(d.ref); } catch (e) { debugError('queue', 'cleanup delete failed (complete)', { id: d.id, error: e }); }
+        }
+      }
+    } catch (e) { debugError('queue', 'cleanup complete status scan', e); }
+  }
+
+  // Fire and forget; no need to await
+  cleanupStaleCommands();
 
   const ref = collection(db, `commandQueue/${canvasId}/commands`);
   onSnapshot(query(ref, where('status', '==', 'queued'), orderBy('timestamp', 'asc'), limit(1)), async (snap) => {
@@ -919,6 +948,8 @@ export async function startQueueProcessor(canvasId: string): Promise<void> {
     }
     const id = next.id;
     try {
+      // Set typing meta true while executing
+      try { await setDoc(doc(db, `chats/${canvasId}/meta/typing`), { isTyping: true, updatedAt: Date.now() }); } catch {}
       debugLog('queue', 'processing', { id, data: next.data() });
       await setStatus(canvasId, id, 'executing');
       const { command } = next.data() as any;
@@ -957,6 +988,7 @@ export async function startQueueProcessor(canvasId: string): Promise<void> {
 
       if (USE_TOOL_CALLING && shouldAck === false) {
         await setStatus(canvasId, id, 'complete');
+        // Auto-remove after 5s
         setTimeout(async () => { debugLog('queue', 'deleting processed command', { id }); await deleteDoc(doc(db, `commandQueue/${canvasId}/commands`, id)); }, 5000);
         return;
       }
@@ -983,6 +1015,9 @@ export async function startQueueProcessor(canvasId: string): Promise<void> {
             const lower = (command || '').toLowerCase();
             const isVertical = /\b(vertical|column)\b/.test(lower);
             const isHorizontal = /\b(horizontal|row|in a row)\b/.test(lower);
+            const isLoginForm = /\b(login form|form)\b/.test(lower);
+            const isNavBar = /\b(navigation bar|nav bar|navbar)\b/.test(lower);
+            const isCard = /\b(card layout|card)\b/.test(lower);
             const m = lower.match(/(\d{1,4})\s*(px|pixels)?\s*(apart|spacing)?/);
             const spacing = m ? Math.max(1, Math.min(1000, Number(m[1]) || 16)) : 16;
             try {
@@ -990,8 +1025,38 @@ export async function startQueueProcessor(canvasId: string): Promise<void> {
                 await aiArrangeVertical(createdThisCommand, spacing, canvasId);
               } else if (isHorizontal) {
                 await aiArrangeHorizontal(createdThisCommand, spacing, canvasId);
+              } else if (isLoginForm || isCard) {
+                await aiArrangeVertical(createdThisCommand, spacing, canvasId);
+              } else if (isNavBar) {
+                await aiArrangeHorizontal(createdThisCommand, spacing, canvasId);
               }
             } catch {}
+            // Log an aggregated command so undo can delete the whole set
+            try { await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'batchCreate', parameters: { source: 'planner', command }, objectsCreated: createdThisCommand, status: 'success' }); } catch {}
+          } else {
+            // Deterministic fallback for nav bar if planner produced too few creates
+            const lower = (command || '').toLowerCase();
+            const isNavBar = /\b(navigation bar|nav bar|navbar)\b/.test(lower);
+            if (isNavBar) {
+              if (synthesizedForCommand.has(id)) {
+                debugLog('queue', 'navbar fallback skipped (already synthesized for command)', { id });
+              } else {
+                synthesizedForCommand.add(id);
+              const m = lower.match(/(\d{1,4})\s*(px|pixels)?\s*(apart|spacing)?/);
+              const spacing = m ? Math.max(1, Math.min(1000, Number(m[1]) || 16)) : 24;
+              const center = aiGetViewportCenter();
+              const labels = ['Home', 'About', 'Products', 'Contact'];
+              const ids: string[] = [];
+              for (const label of labels) {
+                const res = await aiCreateText(label, Math.max(0, Math.round(center.x)), Math.max(0, Math.round(center.y)), 16, '#000', canvasId);
+                if (res?.objectId) ids.push(res.objectId);
+              }
+              if (ids.length > 1) {
+                try { await aiArrangeHorizontal(ids, spacing, canvasId); } catch {}
+                try { await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'batchCreate', parameters: { source: 'navbarFallback' }, objectsCreated: ids, status: 'success' }); } catch {}
+              }
+              }
+            }
           }
         } else {
           // Fall back to normalizer if planning fails
@@ -1032,7 +1097,14 @@ export async function startQueueProcessor(canvasId: string): Promise<void> {
           const exec = await executeNormalized(canvasId, normalized as any, command, !anywhere);
           shouldAck = exec.shouldAck;
         } else {
-          await executeParsed(canvasId, command);
+          // If the user asked to undo but nothing to undo, provide explicit message
+          const lower = (command || '').toLowerCase();
+          if (/\bundo\b/.test(lower)) {
+            await postAIMessage(canvasId, 'No previous commands to undo.');
+            shouldAck = false;
+          } else {
+            await executeParsed(canvasId, command);
+          }
         }
       }
       await setStatus(canvasId, id, 'complete');
@@ -1047,13 +1119,23 @@ export async function startQueueProcessor(canvasId: string): Promise<void> {
           await postAIMessage(canvasId, `Done: ${command}`);
         }
       }
-      // Remove after short delay (5s retention)
+      // Auto-remove after short delay (5s retention)
       setTimeout(async () => { debugLog('queue', 'deleting processed command', { id }); await deleteDoc(doc(db, `commandQueue/${canvasId}/commands`, id)); }, 5000);
     } catch (err: any) {
       debugError('queue', 'failed', { id, error: err });
       await setStatus(canvasId, id, 'failed', err?.message || 'Failed');
       await postAIMessage(canvasId, `Failed: ${err?.message || 'Unknown error'}`);
+      // Auto-remove failures after 10s
+      setTimeout(async () => {
+        try {
+          await deleteDoc(doc(db, `commandQueue/${canvasId}/commands`, id));
+        } catch (e) {
+          debugError('queue', 'auto-remove failed command delete failed', { id, error: e });
+        }
+      }, 10000);
     }
+    // Clear typing meta at end of processing
+    try { await setDoc(doc(db, `chats/${canvasId}/meta/typing`), { isTyping: false, updatedAt: Date.now() }); } catch {}
   });
 
   // Cleanup on unload to avoid sticky lease

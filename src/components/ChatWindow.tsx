@@ -1,5 +1,5 @@
 import { useEffect, useState, useRef } from 'react';
-import { collection, addDoc, onSnapshot, orderBy, query } from 'firebase/firestore';
+import { collection, addDoc, onSnapshot, orderBy, query, doc } from 'firebase/firestore';
 import { db } from '../firebase/config';
 import { enqueueCommand } from '../ai/queueProcessor';
 import "@chatscope/chat-ui-kit-styles/dist/default/styles.min.css";
@@ -34,7 +34,13 @@ export function ChatWindow({ canvasId, userId, displayName }: { canvasId: string
       const items: ChatMessage[] = snap.docs.map(d => ({ id: d.id, ...(d.data() as any) }));
       setMessages(items);
     });
-    return () => unsubRef.current?.();
+    // Subscribe to meta typing flag
+    const metaRef = doc(db, `chats/${canvasId}/meta/typing`);
+    const unsubMeta = onSnapshot(metaRef, (snap) => {
+      const isTyping = !!(snap.data() as any)?.isTyping;
+      setIsTyping(isTyping);
+    });
+    return () => { unsubRef.current?.(); unsubMeta(); };
   }, [canvasId]);
 
   const send = async (raw: string) => {
@@ -64,9 +70,7 @@ export function ChatWindow({ canvasId, userId, displayName }: { canvasId: string
       // Best-effort; chat still records even if queue fails
       console.error('Failed to enqueue command:', e);
     }
-    setIsTyping(true);
-    // AI response will be appended by the queue processor later
-    setTimeout(() => setIsTyping(false), 1500);
+    // Typing indicator is driven by meta; no manual timer here
   };
 
   return (

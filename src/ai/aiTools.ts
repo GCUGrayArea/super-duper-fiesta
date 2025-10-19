@@ -138,10 +138,13 @@ export async function aiCreateText(
     const existing = canvas?.objects || [];
     const t = createText(text, x, y, AI_USER_ID, existing, { fontSize, fill });
     await addObjectToCanvas(canvasId, t, existing);
-    const commandId = await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'createText', parameters: { text, x, y, fontSize, fill }, objectsCreated: [t.id], status: 'success' });
+    const redacted = { text: '[redacted]', x, y, fontSize, fill };
+    const commandId = await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'createText', parameters: redacted, objectsCreated: [t.id], status: 'success' });
     return { success: true, objectId: t.id, commandId };
   } catch (err: any) {
     debugError('aiTools', 'createText failed', err);
+    // Log failure with redaction
+    try { await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'createText', parameters: { text: '[redacted]', x, y, fontSize, fill }, status: 'failed', errorMessage: err?.message || 'Failed to create text' }); } catch {}
     return { success: false, error: err?.message || 'Failed to create text' };
   }
 }
@@ -163,6 +166,7 @@ export async function aiMoveObject(
     return { success: true, commandId };
   } catch (err: any) {
     debugError('aiTools', 'moveObject failed', err);
+    try { await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'moveObject', parameters: { objectId, x, y }, status: 'failed', errorMessage: err?.message || 'Failed to move object' }); } catch {}
     return { success: false, error: err?.message || 'Failed to move object' };
   }
 }
@@ -196,6 +200,7 @@ export async function aiResizeObject(
     return { success: true, commandId };
   } catch (err: any) {
     debugError('aiTools', 'resizeObject failed', err);
+    try { await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'resizeObject', parameters: { objectId, width, height }, status: 'failed', errorMessage: err?.message || 'Failed to resize object' }); } catch {}
     return { success: false, error: err?.message || 'Failed to resize object' };
   }
 }
@@ -226,6 +231,7 @@ export async function aiResizeCircle(
     return { success: true, commandId };
   } catch (err: any) {
     debugError('aiTools', 'resizeCircle failed', err);
+    try { await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'resizeObject', parameters: { objectId, radius }, status: 'failed', errorMessage: err?.message || 'Failed to resize circle' }); } catch {}
     return { success: false, error: err?.message || 'Failed to resize circle' };
   }
 }
@@ -258,6 +264,7 @@ export async function aiResizeText(
     return { success: true, commandId };
   } catch (err: any) {
     debugError('aiTools', 'resizeText failed', err);
+    try { await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'resizeObject', parameters: { objectId, fontSize }, status: 'failed', errorMessage: err?.message || 'Failed to resize text' }); } catch {}
     return { success: false, error: err?.message || 'Failed to resize text' };
   }
 }
@@ -278,6 +285,7 @@ export async function aiRotateObject(
     return { success: true, commandId };
   } catch (err: any) {
     debugError('aiTools', 'rotateObject failed', err);
+    try { await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'rotateObject', parameters: { objectId, degrees }, status: 'failed', errorMessage: err?.message || 'Failed to rotate object' }); } catch {}
     return { success: false, error: err?.message || 'Failed to rotate object' };
   }
 }
@@ -296,6 +304,7 @@ export async function aiDeleteObject(
     return { success: true, commandId };
   } catch (err: any) {
     debugError('aiTools', 'deleteObject failed', err);
+    try { await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'deleteObject', parameters: { objectId }, status: 'failed', errorMessage: err?.message || 'Failed to delete object' }); } catch {}
     return { success: false, error: err?.message || 'Failed to delete object' };
   }
 }
@@ -380,6 +389,14 @@ export async function aiGetCanvasState(canvasId: string = DEFAULT_CANVAS_ID): Pr
 }
 
 export function aiGetViewportCenter(): { x: number; y: number } {
+  try {
+    // Use current Redux viewport when available to center creations in the user's view
+    const state = (window as any)?.__REDUX_STORE__?.getState?.();
+    const v = state?.canvas?.viewport;
+    if (v && typeof v.x === 'number' && typeof v.y === 'number') {
+      return { x: v.x, y: v.y };
+    }
+  } catch {}
   return { x: CANVAS_CONFIG.DEFAULT_VIEWPORT_X, y: CANVAS_CONFIG.DEFAULT_VIEWPORT_Y };
 }
 

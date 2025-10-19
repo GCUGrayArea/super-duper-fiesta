@@ -47,6 +47,8 @@ export const CanvasPage: React.FC = () => {
   React.useEffect(() => {
     (window as any).__ACTIVE_CANVAS_ID__ = params.canvasId || 'main';
     startQueueProcessor(params.canvasId || 'main');
+    // Expose Redux store for aiGetViewportCenter to reference viewport safely
+    try { (window as any).__REDUX_STORE__ = (window as any).__REDUX_STORE__ || require('../store').store; } catch {}
   }, []);
 
 

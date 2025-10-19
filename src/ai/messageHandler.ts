@@ -4,6 +4,7 @@ import { CANVAS_CONFIG } from '../types/canvas';
 import {
   aiCreateRectangle,
   aiCreateCircle,
+  aiCreateEllipse,
   aiCreateText,
   aiMoveObject,
   aiResizeObject,
@@ -20,7 +21,7 @@ import {
   aiGetViewportCenter,
   aiGetCommandHistory,
 } from './aiTools';
-import { undoLastCommand, undoLastNCommands } from './history';
+import { undoLastCommand, undoLastNCommands, logAICommand } from './history';
 
 export async function handleUserMessage(userMessage: string): Promise<string> {
   // For now, just call proxy chat; tool-calls will be added later
@@ -112,6 +113,13 @@ export async function handleUserMessageWithTools(
       const aa = await withCreateDefaults('createText', a);
       return await aiCreateText(aa.text, aa.x, aa.y, aa.fontSize, aa.fill, canvasId);
     },
+    createEllipse: async (a) => {
+      const aa = await withCreateDefaults('createRectangle', a);
+      // createEllipse uses width/height; default if missing similar to rectangle
+      if (typeof aa.width !== 'number' || aa.width <= 0) aa.width = CANVAS_CONFIG.DEFAULT_RECTANGLE_WIDTH;
+      if (typeof aa.height !== 'number' || aa.height <= 0) aa.height = CANVAS_CONFIG.DEFAULT_RECTANGLE_HEIGHT;
+      return await aiCreateEllipse(aa.x, aa.y, aa.width, aa.height, aa.fill, canvasId);
+    },
     moveObject: async (a) => await aiMoveObject(a.objectId, a.x, a.y, canvasId),
     resizeObject: async (a) => await aiResizeObject(a.objectId, a.width, a.height, canvasId),
     resizeCircle: async (a) => await aiResizeCircle(a.objectId, a.radius, canvasId),
@@ -156,11 +164,14 @@ export async function handleUserMessageWithTools(
       }
     }
 
-    // If multiple objects were created and the user asked for a layout, apply it now
+    // If multiple objects were created, arrange them according to hints or sensible defaults
     if (createdIds.length > 1) {
       const lower = (userMessage || '').toLowerCase();
       const isVertical = /\b(vertical|column)\b/.test(lower);
       const isHorizontal = /\b(horizontal|row|in a row)\b/.test(lower);
+      const isLoginForm = /\b(login form|form)\b/.test(lower);
+      const isNavBar = /\b(navigation bar|nav bar|navbar)\b/.test(lower);
+      const isCard = /\b(card layout|card)\b/.test(lower);
       // Extract spacing like "100px", "100 px", or "100 apart"
       const m = lower.match(/(\d{1,4})\s*(px|pixels)?\s*(apart|spacing)?/);
       const spacing = m ? Math.max(1, Math.min(1000, Number(m[1]) || 16)) : 16;
@@ -169,8 +180,37 @@ export async function handleUserMessageWithTools(
           await aiArrangeVertical(createdIds, spacing, canvasId);
         } else if (isHorizontal) {
           await aiArrangeHorizontal(createdIds, spacing, canvasId);
+        } else if (isLoginForm || isCard) {
+          // Default vertical stack for forms/cards when no explicit hint given
+          await aiArrangeVertical(createdIds, spacing, canvasId);
+        } else if (isNavBar) {
+          // Default horizontal for nav bars
+          await aiArrangeHorizontal(createdIds, spacing, canvasId);
         }
       } catch {}
+      // Log an aggregated command so undo can delete the whole set
+      try {
+        await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'batchCreate', parameters: { source: 'toolCalls', userMessage }, objectsCreated: createdIds, status: 'success' });
+      } catch {}
+    } else {
+      // Fallback: if it's a navbar but we didn't actually create multiple items, synthesize and arrange
+      const lower = (userMessage || '').toLowerCase();
+      const isNavBar = /\b(navigation bar|nav bar|navbar)\b/.test(lower);
+      if (isNavBar) {
+        const m = lower.match(/(\d{1,4})\s*(px|pixels)?\s*(apart|spacing)?/);
+        const spacing = m ? Math.max(1, Math.min(1000, Number(m[1]) || 16)) : 24;
+        const labels = ['Home', 'About', 'Products', 'Contact'];
+        const center = aiGetViewportCenter();
+        const ids: string[] = [];
+        for (const label of labels) {
+          const res = await aiCreateText(label, Math.max(0, Math.round(center.x)), Math.max(0, Math.round(center.y)), 16, '#000', canvasId);
+          if (res?.objectId) ids.push(res.objectId);
+        }
+        if (ids.length > 1) {
+          try { await aiArrangeHorizontal(ids, spacing, canvasId); } catch {}
+          try { await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'batchCreate', parameters: { source: 'navbarFallback' }, objectsCreated: ids, status: 'success' }); } catch {}
+        }
+      }
     }
 
     // Ask the model to produce a final concise acknowledgement using tool results

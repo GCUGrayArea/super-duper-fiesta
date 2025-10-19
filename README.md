@@ -178,6 +178,15 @@ This project includes a client-side AI agent that can create and manipulate canv
 - AI-only undo (client-side): undo last / undo last N using per-command snapshots in `aiCommands`.
  - Proxy-only OpenAI usage: all calls route through `/api/openai-proxy` with `gpt-4-turbo`.
 
+#### PR5 Enhancements
+- Typing indicator driven by meta doc: `chats/{canvasId}/meta/typing` with `isTyping` set while the queue is executing.
+- Auto-removal policy: completed commands removed after 5s; failed after 10s.
+- Viewport-aware defaults: tool-created objects center on the current Redux viewport when x/y are omitted.
+- Failure logging: all tool wrapper failures are recorded in `aiCommands` with `status: 'failed'` and `errorMessage`; text parameters are redacted as `[redacted]`.
+- Ellipse support: `createEllipse` exposed to the agent (width/height-based circle variant).
+- Undo UX: when there are no commands to undo, the agent posts "No previous commands to undo." in chat.
+- Complex command defaults: login form, navigation bar, and card layout prompts auto-stack vertically if no explicit layout hint is present.
+
 ### Validation & Arrangement Scope
 - Resize validation: minimum geometry sizes enforced (`MIN_GEOMETRY_SIZE`), and world-bounds checks prevent sizes/positions exceeding 5000x5000.
 - Circle resize: radius translated to diameter with the same validations.
@@ -217,7 +226,7 @@ This project includes a client-side AI agent that can create and manipulate canv
 - Queue supports `undo last` and `undo last N`.
 
 ### Tool Schemas (function-calling)
-`src/ai/toolSchemas.ts` defines schemas for: createRectangle, createCircle, createText, moveObject, resizeObject, resizeCircle, resizeText, rotateObject, deleteObject, arrangeHorizontal, arrangeVertical, arrangeGrid, distributeEvenly, getCanvasState, getObjectsByDescription, getViewportCenter, undoLastCommand, undoLastNCommands, getCommandHistory.
+`src/ai/toolSchemas.ts` defines schemas for: createRectangle, createCircle, createText, createEllipse, moveObject, resizeObject, resizeCircle, resizeText, rotateObject, deleteObject, arrangeHorizontal, arrangeVertical, arrangeGrid, distributeEvenly, getCanvasState, getObjectsByDescription, getViewportCenter, undoLastCommand, undoLastNCommands, getCommandHistory.
 
 ### Security Rules
 See `firebase.rules` for chat/queue/aiCommands rules. Deploy with:
@@ -275,7 +284,7 @@ Refer to `DEPLOYMENT.md` for details.
   - Presence list and AI command queue use toast-like cards with avatars, borders, and small timestamps.
   - Chat remains in the right column; presence and queue update in real time.
 - Canvas visibility: canvas card uses a light blue background during development to make bounds obvious.
-- Queue retention: completed items are removed after ~5s; UI filters to show only queued/executing entries.
+- Queue retention: completed items are removed after ~5s; failed after ~10s; UI shows queued/executing/failed.
 - OpenAI model: client tool-calling and acknowledgements now use `gpt-4-turbo` through `/api/openai-proxy`.
 - Indexing note: if Firestore complains about the queue query (status-in + orderBy), add a composite index or fall back to client-side filtering.
 
