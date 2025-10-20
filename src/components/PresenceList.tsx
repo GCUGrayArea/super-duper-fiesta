@@ -3,6 +3,7 @@ import { useAppSelector } from '../store/hooks';
 import { selectOnlineUsersList, selectPresenceConnection, type UserPresence } from '../store/presenceSlice';
 import type { RootState } from '../store';
 import { calculateUserColor } from '../utils/colorHash';
+import { Card, CardHeader, CardContent, List, ListItem, ListItemAvatar, Avatar, ListItemText, Chip, Typography } from '@mui/material';
 
 interface PresenceListProps {
   title?: string;
@@ -14,29 +15,34 @@ export function PresenceList({ title = 'Online' }: PresenceListProps) {
   const sorted = useMemo(() => users.slice().sort((a: UserPresence, b: UserPresence) => (a.displayName || '').localeCompare(b.displayName || '')), [users]);
 
   return (
-    <div className="bg-white border rounded p-2 text-sm">
-      <div className="flex items-center justify-between mb-1">
-        <div className="font-medium">{title}</div>
-        <div className={`text-[11px] ${connected ? 'text-green-600' : 'text-gray-500'}`}>{connected ? 'connected' : 'offline'}</div>
-      </div>
-      {sorted.length === 0 ? (
-        <div className="text-gray-500 text-xs">No users online</div>
-      ) : (
-        <div className="space-y-2">
-          {sorted.map((u: UserPresence) => (
-            <div key={u.uid} className="rounded-md border border-gray-200 bg-white shadow-md p-2">
-              <div className="flex items-center space-x-2">
-                <span className="inline-flex w-6 h-6 rounded-full shrink-0" style={{ backgroundColor: u.color || calculateUserColor(u.email) }} />
-                <div className="min-w-0">
-                  <div className="text-sm text-gray-900 truncate">{u.displayName || u.email || u.uid}</div>
-                  <div className="text-[11px] text-gray-500">last seen {formatAgo(u.lastSeen)}</div>
-                </div>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
+    <Card variant="outlined" sx={{ height: '100%' }}>
+      <CardHeader
+        title={title}
+        action={<Chip size="small" color={connected ? 'success' : 'default'} label={connected ? 'connected' : 'offline'} />}
+        sx={{ pb: 0.5 }}
+      />
+      <CardContent sx={{ pt: 1 }}>
+        {sorted.length === 0 ? (
+          <Typography variant="body2" color="text.secondary">No users online</Typography>
+        ) : (
+          <List dense disablePadding>
+            {sorted.map((u: UserPresence) => (
+              <ListItem key={u.uid} disableGutters sx={{ px: 0, py: 0.5 }}>
+                <ListItemAvatar>
+                  <Avatar sx={{ width: 28, height: 28, bgcolor: u.color || calculateUserColor(u.email) }} />
+                </ListItemAvatar>
+                <ListItemText
+                  primaryTypographyProps={{ noWrap: true, variant: 'body2' }}
+                  secondaryTypographyProps={{ variant: 'caption' }}
+                  primary={u.displayName || u.email || u.uid}
+                  secondary={`last seen ${formatAgo(u.lastSeen)}`}
+                />
+              </ListItem>
+            ))}
+          </List>
+        )}
+      </CardContent>
+    </Card>
   );
 }
 

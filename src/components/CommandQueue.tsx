@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { collection, onSnapshot, orderBy, query, where } from 'firebase/firestore';
 import { db } from '../firebase/config';
 import { calculateUserColor } from '../utils/colorHash';
+import { Card, CardHeader, CardContent, List, ListItem, ListItemAvatar, Avatar, ListItemText, Chip, Typography } from '@mui/material';
 
 interface QueuedCommand {
   id: string;
@@ -42,40 +43,34 @@ export function CommandQueue({ canvasId }: { canvasId: string }) {
   }
 
   return (
-    <div className="bg-white border rounded p-2 text-sm">
-      <div className="font-medium mb-1">AI Command Queue</div>
-      {rows.length === 0 ? (
-        <div className="text-gray-500 text-xs">No pending commands</div>
-      ) : (
-        <div className="space-y-2">
-          {rows.map(item => (
-            <div key={item.id} className={`rounded-md border shadow-md p-2 ${item.status === 'executing' ? 'border-yellow-300 bg-yellow-50' : item.status === 'failed' ? 'border-red-300 bg-red-50' : 'border-gray-200 bg-white'}`}>
-              <div className="flex items-start justify-between">
-                <div className="min-w-0 pr-2 flex items-start space-x-2">
-                  <span className="inline-flex w-5 h-5 rounded-full shrink-0" style={{ backgroundColor: calculateUserColor(item.displayName || item.userId || 'user') }} />
-                  <div className="min-w-0">
-                    <div className="text-[12px] text-gray-600">{item.displayName}</div>
-                    <div className="text-sm text-gray-900 truncate">{item.command}</div>
-                    {item.status === 'failed' && item.errorMessage && (
-                      <div className="text-[12px] text-red-700 mt-1 truncate" title={item.errorMessage}>Failed: {item.errorMessage}</div>
-                    )}
-                  </div>
-                </div>
-                <div className="text-right shrink-0">
-                  <div className={`text-[11px] font-medium ${item.status === 'executing' ? 'text-yellow-700' : item.status === 'failed' ? 'text-red-700' : 'text-gray-600'}`}>{item.status}</div>
-                  <div className="text-[10px] text-gray-400">{fromNow(item.timestamp)}</div>
-                </div>
-              </div>
-              {item.status === 'executing' && (
-                <div className="mt-2 h-1 w-full bg-yellow-200 overflow-hidden rounded">
-                  <div className="h-1 w-1/3 bg-yellow-500 animate-pulse" />
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
+    <Card variant="outlined">
+      <CardHeader title="AI Command Queue" sx={{ pb: 0.5 }} />
+      <CardContent sx={{ pt: 1 }}>
+        {rows.length === 0 ? (
+          <Typography variant="body2" color="text.secondary">No pending commands</Typography>
+        ) : (
+          <List dense disablePadding>
+            {rows.map(item => (
+              <ListItem key={item.id} alignItems="flex-start" sx={{ px: 0, py: 0.75 }}>
+                <ListItemAvatar>
+                  <Avatar sx={{ width: 24, height: 24, bgcolor: calculateUserColor(item.displayName || item.userId || 'user') }} />
+                </ListItemAvatar>
+                <ListItemText
+                  primaryTypographyProps={{ variant: 'body2', noWrap: true }}
+                  secondaryTypographyProps={{ variant: 'caption' }}
+                  primary={item.command}
+                  secondary={item.status === 'failed' && item.errorMessage ? `Failed: ${item.errorMessage}` : item.displayName}
+                />
+                <Chip size="small" color={item.status === 'failed' ? 'error' : item.status === 'executing' ? 'warning' : 'default'} label={item.status} sx={{ ml: 1 }} />
+                <Typography variant="caption" color="text.secondary" sx={{ ml: 1, whiteSpace: 'nowrap' }}>
+                  {fromNow(item.timestamp)}
+                </Typography>
+              </ListItem>
+            ))}
+          </List>
+        )}
+      </CardContent>
+    </Card>
   );
 }
 

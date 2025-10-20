@@ -1,12 +1,14 @@
 import { collection, addDoc, limit, onSnapshot, orderBy, query, updateDoc, doc, where, deleteDoc, runTransaction, getDoc, setDoc, getDocs } from 'firebase/firestore';
 import { db } from '../firebase/config';
-import { aiArrangeGrid, aiArrangeHorizontal, aiArrangeVertical, aiCreateCircle, aiCreateEllipse, aiCreateRectangle, aiCreateText, aiDistributeEvenly, aiGetObjectsByDescription, aiDeleteObject, aiRotateObject, aiResizeObject, aiGetCanvasState, aiMoveObject, aiGetViewportCenter } from './aiTools';
+import { aiArrangeGrid, aiArrangeHorizontal, aiArrangeVertical, aiCreateCircle, aiCreateEllipse, aiCreateRectangle, aiCreateText, aiDistributeEvenly, aiGetObjectsByDescription, aiDeleteObject, aiRotateObject, aiResizeObject, aiGetCanvasState, aiMoveObject, aiGetViewportCenter, aiResizeCircle } from './aiTools';
 import { CANVAS_CONFIG } from '../types/canvas';
 import { store } from '../store';
 import { debugLog, debugError } from '../utils/debug';
-import { undoLastCommand, undoLastNCommands, logAICommand } from './history';
+import { getLastNCommands } from './history';
 import { chatComplete } from './openaiClient';
 import { handleUserMessageWithTools } from './messageHandler';
+import { planActionsSinglePass, classifyYesNo } from './planner';
+import { loadPersistedContext } from './context';
 
 // Logging is routed via debugLog('queue', ...)
 
@@ -18,23 +20,39 @@ function rememberMessage(text: string) {
   if (lastMessages.length > 20) lastMessages.shift();
 }
 
+// Pending plan storage per canvas to allow yes/no follow-up without retyping
+type PendingPlan = { createdAt: number; commandText: string; steps: { tool: string; args: any }[]; totalCount?: number };
+const pendingPlansByCanvas: Record<string, PendingPlan | undefined> = Object.create(null);
+
 export async function enqueueCommand(canvasId: string, userId: string, displayName: string, command: string): Promise<string> {
   const ref = collection(db, `commandQueue/${canvasId}/commands`);
+  const lower = (command || '').toLowerCase();
+  const isCountedCreate = /(create|make)\s+(\d{1,4}|one|two|three|four|five|six|seven|eight|nine|ten)\b/.test(lower);
   // Lightweight dedupe: if an identical command is already queued or executing, return its id
   try {
+    if (!isCountedCreate) {
     const qQueued = query(ref, where('status', '==', 'queued'), where('command', '==', command), limit(1));
     const sQueued = await getDocs(qQueued);
     if (!sQueued.empty) {
-      const id = sQueued.docs[0].id;
-      debugLog('queue', 'dedupe hit (queued)', { id, command });
-      return id;
+      const docSnap = sQueued.docs[0];
+      const ts = Number((docSnap.data() as any)?.timestamp || 0);
+      if (Date.now() - ts < 30000) { // 30s freshness window
+        const id = docSnap.id;
+        debugLog('queue', 'dedupe hit (queued)', { id, command });
+        return id;
+      }
     }
     const qExec = query(ref, where('status', '==', 'executing'), where('command', '==', command), limit(1));
     const sExec = await getDocs(qExec);
     if (!sExec.empty) {
-      const id = sExec.docs[0].id;
-      debugLog('queue', 'dedupe hit (executing)', { id, command });
-      return id;
+      const docSnap = sExec.docs[0];
+      const ts = Number((docSnap.data() as any)?.timestamp || 0);
+        if (Date.now() - ts < 20000) { // 20s freshness window for executing
+        const id = docSnap.id;
+        debugLog('queue', 'dedupe hit (executing)', { id, command });
+        return id;
+      }
+    }
     }
   } catch {}
   const docRef = await addDoc(ref, { canvasId, userId, displayName, command, status: 'queued', timestamp: Date.now() });
@@ -44,7 +62,7 @@ export async function enqueueCommand(canvasId: string, userId: string, displayNa
 
 async function setStatus(canvasId: string, id: string, status: 'executing' | 'complete' | 'failed', errorMessage?: string) {
   const ref = doc(db, `commandQueue/${canvasId}/commands`, id);
-  const payload: any = { status };
+  const payload: any = { status, timestamp: Date.now() };
   // Only include errorMessage when failed; avoid undefined values
   if (status === 'failed') {
     payload.errorMessage = errorMessage || 'Failed';
@@ -66,51 +84,32 @@ async function postAIMessage(canvasId: string, message: string, commandIds?: str
   rememberMessage(message);
 }
 
-// LLM-based normalization of user commands into structured actions
-type NormalizedClarify = { action: 'clarify'; question: string; missing?: string[] };
+// Normalized action used by the planner/tool mapping
+// type NormalizedClarify = { action: 'clarify'; question: string; missing?: string[] };
 type NormalizedAction = { action: string; parameters: any };
 
 // Last-selection memory (very small, in-process)
 let lastSelectedIds: string[] = [];
-function rememberSelection(ids: string[]) { if (Array.isArray(ids) && ids.length > 0) lastSelectedIds = ids.slice(0, 5); }
+function rememberSelection(ids: string[]) {
+  if (Array.isArray(ids) && ids.length > 0) lastSelectedIds = ids.slice(0, 5);
+}
 function resolvePronouns(text: string, candidateIds: string[]): string[] {
   const t = (text || '').toLowerCase();
-  if (/(\bit\b|\bthem\b|\bthose\b)/.test(t) && lastSelectedIds.length > 0) return lastSelectedIds;
-  return candidateIds;
-}
-
-async function normalizeCommand(userMessage: string, visibleSummary: string, anywhere: boolean): Promise<NormalizedClarify | NormalizedAction | null> {
-  try {
-    const policy = [
-      'You are a command normalizer for a collaborative canvas app. Output exactly one JSON object matching the schema.',
-      'If the instruction is ambiguous or risky, return a clarification instead of guessing.',
-      `Defaults: Rectangle default width=${CANVAS_CONFIG.DEFAULT_RECTANGLE_WIDTH}, height=${CANVAS_CONFIG.DEFAULT_RECTANGLE_HEIGHT}`,
-      `Defaults: Circle default diameter=${CANVAS_CONFIG.DEFAULT_CIRCLE_DIAMETER} (radius = diameter/2)`,
-      'Placement: center new shapes in the current viewport when x/y are missing.',
-      'Aspect ratio: if only aspectRatio is provided for rectangle, set height to the default rectangle height and width = aspectRatio * defaultHeight.',
-      'Clarify when: deleting > 3 objects, resizing > 3x on either axis, or moving all objects off screen.',
-      'Allowed actions: createRectangle, createCircle, createText, moveObject, resizeObject, rotateObject, arrangeHorizontal, arrangeVertical, arrangeGrid, distributeEvenly, deleteObjects, clarify.',
-      'Visible-first policy: Prefer selecting from the current viewport contents listed below. Only consider offscreen objects if the user says "anywhere".',
-      `User override anywhere=${anywhere ? 'true' : 'false'}`,
-      'Recent user messages (last 20):',
-      lastMessages.join('\n'),
-      'Visible summary (top 20):',
-      visibleSummary,
-      'Output JSON only (no prose, no code fences).'
-    ].join('\n');
-    const prompt = `${policy}\n\nUser:\n${userMessage}`;
-    const raw = await chatComplete(prompt);
-    const text = (raw || '').trim().replace(/^```[\s\S]*?\n/, '').replace(/```$/, '');
-    const parsed = JSON.parse(text) as any;
-    if (parsed && (parsed.action === 'clarify' || parsed.action)) {
-      debugLog('queue', 'normalize parsed', parsed);
-      return parsed;
-    }
-    return null;
-  } catch (err) {
-    debugLog('queue', 'normalize failed; falling back', err);
-    return null;
+  const hasPronoun = /(\bit\b|\bthem\b|\bthose\b|\bthat\b|\bthis\b|\bthe\s+last\s+one\b|\bthe\s+previous\s+one\b|\bthe\s+new\s+one\b)/.test(t);
+  // If pronoun used and we have memory but no candidates, return memory directly
+  if (hasPronoun && candidateIds.length === 0 && lastSelectedIds.length > 0) {
+    return lastSelectedIds;
   }
+  // Always prioritize last selected ids at the front when overlapping
+  if (lastSelectedIds.length > 0 && candidateIds.length > 0) {
+    const set = new Set(candidateIds);
+    const prioritized = lastSelectedIds.filter(id => set.has(id));
+    if (prioritized.length > 0) {
+      const rest = candidateIds.filter(id => !lastSelectedIds.includes(id));
+      return [...prioritized, ...rest];
+    }
+  }
+  return candidateIds;
 }
 
 // Lightweight classifier: simple | complex | conversational
@@ -136,33 +135,6 @@ async function classifyCommand(userMessage: string): Promise<'simple'|'complex'|
   }
 }
 
-// Planner: produce concrete steps mapping 1:1 to allowed ops
-type PlannedStep = { action: string; parameters: any };
-async function planSteps(canvasId: string, userMessage: string, visibleSummary: string): Promise<PlannedStep[] | null> {
-  try {
-    const objects = await aiGetCanvasState(canvasId);
-    // Compact state for the planner (limit to 100 objects)
-    const compact = objects.slice(0, 100).map((o: any) => ({ id: o.id, type: o.type, x: o.x, y: o.y, width: o.width, height: o.height, rotation: o.rotation ?? 0, fill: o.fill ?? '' }));
-    const schema = 'Return strict JSON: { "steps": [{ "action": string, "parameters": object }] }';
-    const allowed = 'Allowed actions: createRectangle, createCircle, createText, moveObject, resizeObject, rotateObject, arrangeHorizontal, arrangeVertical, arrangeGrid, distributeEvenly, deleteObjects';
-    const instructions = [
-      'You are a planner for a canvas app like Figma. Use the provided canvas state to resolve shape references.',
-      allowed + '.',
-      'Resolve ids yourself from the supplied state when possible. If a target is ambiguous or missing, prefer selectors that our system can resolve (type/color/direction) and keep it to 1 operation per step.',
-      'Do NOT include prose. ' + schema
-    ].join('\n');
-    const prompt = `${instructions}\n\nRecent user messages (last 20):\n${lastMessages.join('\n')}\n\nVisible summary (top 20):\n${visibleSummary}\n\nCanvas (up to 100):\n${JSON.stringify(compact)}\n\nUser:\n${userMessage}`;
-    const raw = await chatComplete(prompt);
-    const text = (raw || '').trim().replace(/^```[\s\S]*?\n/, '').replace(/```$/, '');
-    const parsed = JSON.parse(text) as any;
-    const steps = (parsed && Array.isArray(parsed.steps)) ? parsed.steps as PlannedStep[] : null;
-    debugLog('queue', 'planner steps', steps?.length || 0, steps);
-    return steps;
-  } catch (e) {
-    debugLog('queue', 'planner failed', e);
-    return null;
-  }
-}
 
 function getViewportBounds() {
   const { canvas } = store.getState() as any;
@@ -211,26 +183,27 @@ function colorCategory(fill: any): string {
   return 'other';
 }
 
-async function buildVisibleSummary(canvasId: string): Promise<string> {
-  const bounds = getViewportBounds();
-  const objects = await aiGetCanvasState(canvasId);
-  const visible = objects.filter(o => intersectsViewport(o as any, bounds));
-  const top = [...visible].sort((a, b) => (b as any).zIndex - (a as any).zIndex).slice(0, 20);
-  const counts = {
-    rectangles: visible.filter(o => o.type === 'rectangle').length,
-    circles: visible.filter(o => o.type === 'circle').length,
-    texts: visible.filter(o => o.type === 'text').length,
-  };
-  const lines = top.map(o => `${o.type} ${colorCategory((o as any).fill)} #${o.id.slice(0,6)} @(${o.x},${o.y}) w${(o as any).width} h${(o as any).height}${(o as any).rotation ? ` r${(o as any).rotation}` : ''}`);
-  return `bounds=(${Math.round(bounds.left)},${Math.round(bounds.top)})-(${Math.round(bounds.right)},${Math.round(bounds.bottom)}) counts=${JSON.stringify(counts)}\n${lines.join('\n')}`;
-}
+// removed unused _buildVisibleSummary
 
 async function resolveSelectorToIds(canvasId: string, selector: any, visibleOnly: boolean): Promise<string[]> {
   try {
     if (!selector) return [];
     // If selector is a string, treat it as natural-language description
     if (typeof selector === 'string') {
-      let ids = await aiGetObjectsByDescription(selector, canvasId);
+      const s = selector.trim();
+      // Support short-id prefixes like "#2ec7a0" from visible summaries
+      const shortId = s.match(/^#([0-9a-f]{4,8})$/i);
+      if (shortId) {
+        const prefix = shortId[1].toLowerCase();
+        const objects = await aiGetCanvasState(canvasId);
+        let ids = objects.map(o => o.id).filter(id => id.toLowerCase().startsWith(prefix));
+        if (visibleOnly) {
+          const vis = await getVisibleObjectIds(canvasId);
+          ids = ids.filter(id => vis.has(id));
+        }
+        return ids;
+      }
+      let ids = await aiGetObjectsByDescription(s, canvasId);
       if (visibleOnly) {
         const vis = await getVisibleObjectIds(canvasId);
         ids = ids.filter(id => vis.has(id));
@@ -256,7 +229,10 @@ async function resolveSelectorToIds(canvasId: string, selector: any, visibleOnly
     if (typeof selector.description === 'string') description = selector.description;
     else {
       const parts: string[] = [];
-      if (selector.color && typeof selector.color === 'string') parts.push(String(selector.color));
+      if (selector.color && typeof selector.color === 'string') {
+        const norm = colorCategory(String(selector.color));
+        if (norm !== 'other') parts.push(norm);
+      }
       if (selector.type && typeof selector.type === 'string') {
         const t = String(selector.type).toLowerCase();
         // Use singular nouns in description; our matcher handles both
@@ -360,11 +336,55 @@ async function executeNormalized(canvasId: string, normalized: NormalizedAction,
       return { executed: true, shouldAck: true, createdIds: res?.objectId ? [res.objectId] : [] };
     }
     if (a === 'moveObject') {
-      const ids = await resolveSelectorToIds(canvasId, p.selector, visibleOnly);
-      if (ids.length === 0) return { executed: false, shouldAck: true }; // nothing to do
-      const x = typeof p.x === 'number' ? p.x : undefined;
-      const y = typeof p.y === 'number' ? p.y : undefined;
-      if (typeof x !== 'number' || typeof y !== 'number') return { executed: false, shouldAck: true };
+      const root = normalized as any;
+      const props = (p && typeof p === 'object' && (p as any).properties && typeof (p as any).properties === 'object') ? (p as any).properties : {};
+      const q: any = { ...(root || {}), ...(p || {}), ...(props || {}) };
+      // Build selector candidate from various shapes
+      let selectorCandidate: any = q.selector ?? q.object ?? q.target ?? q.objects ?? q.description ?? null;
+      if (!selectorCandidate && (q.objectType || q.color)) {
+        const parts: string[] = [];
+        if (q.color && typeof q.color === 'string') parts.push(String(q.color));
+        if (q.objectType && typeof q.objectType === 'string') parts.push(String(q.objectType));
+        selectorCandidate = parts.join(' ').trim();
+      }
+      let ids = await resolveSelectorToIds(canvasId, selectorCandidate, visibleOnly);
+      // If the user explicitly specified a type or color, prefer description-based selection from original text
+      const explicitTypeOrColor = /(rectangle|square|circle|text|red|blue|green|purple|black|white|lime|cyan|magenta|yellow|orange|pink)/i.test(originalText || '');
+      if (explicitTypeOrColor) {
+        let textIds = await aiGetObjectsByDescription(originalText, canvasId);
+        if (visibleOnly && textIds.length > 0) {
+          const vis = await getVisibleObjectIds(canvasId);
+          textIds = textIds.filter(id => vis.has(id));
+        }
+        if (textIds.length > 0) ids = textIds;
+      }
+      // Apply pronoun memory only when there is no explicit type/color
+      if (!explicitTypeOrColor) ids = resolvePronouns(originalText, ids);
+      if (ids.length === 0) {
+        ids = await aiGetObjectsByDescription(originalText, canvasId);
+        if (visibleOnly && ids.length > 0) {
+          const vis = await getVisibleObjectIds(canvasId);
+          ids = ids.filter(id => vis.has(id));
+        }
+      }
+      if (ids.length === 0 && visibleOnly) {
+        ids = await resolveSelectorToIds(canvasId, selectorCandidate ?? originalText, false);
+      }
+      if (ids.length === 0) {
+        await postAIMessage(canvasId, 'Which object should I move? (specify type/color/location)');
+        return { executed: true, shouldAck: false };
+      }
+      // Coordinates from q or text
+      let x = typeof q.x === 'number' ? q.x : (typeof q.newPosition?.x === 'number' ? q.newPosition.x : undefined);
+      let y = typeof q.y === 'number' ? q.y : (typeof q.newPosition?.y === 'number' ? q.newPosition.y : undefined);
+      if (typeof x !== 'number' || typeof y !== 'number') {
+        const m = originalText.match(/\bto\s*(\d{1,4})\s*,\s*(\d{1,4})\b/i) || originalText.match(/x\s*(\d{1,4})\s*,\s*y\s*(\d{1,4})/i);
+        if (m) { x = Number(m[1]); y = Number(m[2]); }
+      }
+      if (typeof x !== 'number' || typeof y !== 'number') {
+        await postAIMessage(canvasId, 'Where should I move it? Provide x and y (e.g., x 300, y 200).');
+        return { executed: true, shouldAck: false };
+      }
       const allObjects = await aiGetCanvasState(canvasId);
       const movingAll = ids.length === allObjects.length;
       const offWorld = x < 0 || y < 0 || x > CANVAS_CONFIG.WORLD_WIDTH || y > CANVAS_CONFIG.WORLD_HEIGHT;
@@ -376,19 +396,52 @@ async function executeNormalized(canvasId: string, normalized: NormalizedAction,
       return { executed: true, shouldAck: true };
     }
     if (a === 'resizeObject') {
-      const ids = await resolveSelectorToIds(canvasId, p.selector, visibleOnly);
-      if (ids.length === 0) return { executed: false, shouldAck: true };
+      const root = normalized as any;
+      const props = (p && typeof p === 'object' && (p as any).properties && typeof (p as any).properties === 'object') ? (p as any).properties : {};
+      const q: any = { ...(root || {}), ...(p || {}), ...(props || {}) };
+      let selectorCandidate: any = q.selector ?? q.object ?? q.target ?? q.objects ?? q.description ?? null;
+      if (!selectorCandidate && (q.objectType || q.color)) {
+        const parts: string[] = [];
+        if (q.color && typeof q.color === 'string') parts.push(String(q.color));
+        if (q.objectType && typeof q.objectType === 'string') parts.push(String(q.objectType));
+        selectorCandidate = parts.join(' ').trim();
+      }
+      let ids = await resolveSelectorToIds(canvasId, selectorCandidate, visibleOnly);
+      const explicitTypeOrColor = /(rectangle|square|circle|text|red|blue|green|purple|black|white|lime|cyan|magenta|yellow|orange|pink)/i.test(originalText || '');
+      if (explicitTypeOrColor) {
+        let textIds = await aiGetObjectsByDescription(originalText, canvasId);
+        if (visibleOnly && textIds.length > 0) {
+          const vis = await getVisibleObjectIds(canvasId);
+          textIds = textIds.filter(id => vis.has(id));
+        }
+        if (textIds.length > 0) ids = textIds;
+      }
+      if (!explicitTypeOrColor) ids = resolvePronouns(originalText, ids);
+      if (ids.length === 0) {
+        ids = await aiGetObjectsByDescription(originalText, canvasId);
+        if (visibleOnly && ids.length > 0) {
+          const vis = await getVisibleObjectIds(canvasId);
+          ids = ids.filter(id => vis.has(id));
+        }
+      }
+      if (ids.length === 0 && visibleOnly) {
+        ids = await resolveSelectorToIds(canvasId, selectorCandidate ?? originalText, false);
+      }
+      if (ids.length === 0) {
+        await postAIMessage(canvasId, 'Which object should I resize? (specify type/color/location)');
+        return { executed: true, shouldAck: false };
+      }
       const objects = await aiGetCanvasState(canvasId);
       const map = new Map(objects.map(o => [o.id, o] as const));
-      const width = typeof p.width === 'number' ? p.width : undefined;
-      const height = typeof p.height === 'number' ? p.height : undefined;
-      const radius = typeof p.radius === 'number' ? p.radius : undefined;
+      const width = typeof q.width === 'number' ? q.width : (typeof (q.change?.width) === 'number' ? q.change.width : undefined);
+      const height = typeof q.height === 'number' ? q.height : (typeof (q.change?.height) === 'number' ? q.change.height : undefined);
+      const radius = typeof q.radius === 'number' ? q.radius : (typeof (q.change?.radius) === 'number' ? q.change.radius : undefined);
       // Clarify if factor > 3x for any object
       let requiresClarify = false;
       for (const id of ids) {
         const o = map.get(id);
         if (!o) continue;
-        if (radius && (o as any).width) {
+        if (typeof radius === 'number' && (o as any).width) {
           const currentR = (o as any).width / 2;
           if (radius > currentR * 3) { requiresClarify = true; break; }
         }
@@ -400,8 +453,14 @@ async function executeNormalized(canvasId: string, normalized: NormalizedAction,
         return { executed: true, shouldAck: false };
       }
       for (const id of ids) {
-        if (radius && !width && !height) {
-          const d = radius * 2; await aiResizeObject(id, d, d, canvasId);
+        if (typeof radius === 'number' && !width && !height) {
+          // Prefer circle-specific resize when the target is a circle
+          const target = map.get(id) as any;
+          if (target && target.type === 'circle') {
+            await aiResizeCircle(id, radius, canvasId);
+          } else {
+            const d = radius * 2; await aiResizeObject(id, d, d, canvasId);
+          }
         } else if (typeof width === 'number' && typeof height === 'number') {
           await aiResizeObject(id, width, height, canvasId);
         }
@@ -608,216 +667,8 @@ async function executeNormalized(canvasId: string, normalized: NormalizedAction,
   }
 }
 
-// Basic naive parser to map commands to tools for MVP
-async function executeParsed(canvasId: string, cmd: string): Promise<void> {
-  const c = cmd.toLowerCase();
-  debugLog('queue', 'parse received', { canvasId, cmd });
-  // Handle rotation first to avoid false-positive "square/rectangle" create matches
-  if (c.startsWith('rotate')) {
-    const degMatch = c.match(/(-?\d+)\s*degree/); // matches degree or degrees
-    const degrees = degMatch ? Number(degMatch[1]) : NaN;
-    const ids = await aiGetObjectsByDescription(cmd, canvasId);
-    if (!isNaN(degrees)) {
-      for (const id of ids) { debugLog('queue', 'parse rotate', { id, degrees }); await aiRotateObject(id, degrees, canvasId); }
-    }
-    return;
-  }
-  if (c.includes('rectangle') || c.includes('square')) {
-    const m = c.match(/rectangle.*?x\s*(\d+)\s*,\s*y\s*(\d+)\s*.*?width\s*(\d+)\s*.*?height\s*(\d+)/);
-    const color = (c.match(/(red|blue|green|purple|black|white)/) || [])[1] || 'cadetblue';
-    if (m) { debugLog('queue', 'parse rectangle explicit', { m, color }); await aiCreateRectangle(Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4]), color, canvasId); return; }
-    // Fallback: parse "make 100x100 red square" style
-    const m2 = c.match(/(make|create).*?(\d+)x(\d+).*?(red|blue|green|purple|black|white)?.*?(square|rectangle)/);
-    if (m2) {
-      const w = Number(m2[2]); const h = Number(m2[3]);
-      const col = (m2[4] as string) || 'cadetblue';
-      // Default to viewport center when no explicit position is given
-      const center = aiGetViewportCenter();
-      const x = Math.max(0, Math.round(center.x - w / 2));
-      const y = Math.max(0, Math.round(center.y - h / 2));
-      debugLog('queue', 'parse rectangle center size-before-color', { x, y, w, h, col });
-      await aiCreateRectangle(x, y, w, h, col, canvasId);
-      return;
-    }
-    // Also handle phrasing with color before size: "make a red rectangle 100x300"
-    const m3 = c.match(/(make|create).*?(red|blue|green|purple|black|white).*?(rectangle|square).*?(\d+)\s*x\s*(\d+)/);
-    if (m3) {
-      const w = Number(m3[4]); const h = Number(m3[5]);
-      const col = (m3[2] as string) || 'cadetblue';
-      const center = aiGetViewportCenter();
-      const x = Math.max(0, Math.round(center.x - w / 2));
-      const y = Math.max(0, Math.round(center.y - h / 2));
-      debugLog('queue', 'parse rectangle color-before-size', { x, y, w, h, col });
-      await aiCreateRectangle(x, y, w, h, col, canvasId);
-      return;
-    }
-    // Minimal phrasing: "make a green rectangle" -> use defaults centered
-    const colorOnly = (c.match(/(red|blue|green|purple|black|white)/) || [])[1] || 'cadetblue';
-    const center = aiGetViewportCenter();
-    const w = CANVAS_CONFIG.DEFAULT_RECTANGLE_WIDTH;
-    const h = CANVAS_CONFIG.DEFAULT_RECTANGLE_HEIGHT;
-    const x = Math.max(0, Math.round(center.x - w / 2));
-    const y = Math.max(0, Math.round(center.y - h / 2));
-    debugLog('queue', 'parse rectangle default size', { x, y, w, h, colorOnly });
-    await aiCreateRectangle(x, y, w, h, colorOnly, canvasId);
-    return;
-  }
-  if (c.includes('circle') || c.includes('ellipse') || c.includes('oval')) {
-    const m = c.match(/circle.*?x\s*(\d+)\s*,\s*y\s*(\d+)\s*.*?radius\s*(\d+)/);
-    const color = (c.match(/(red|blue|green|purple|black|white|lime|cyan|magenta)/) || [])[1] || 'lime';
-    if (m) { debugLog('queue', 'parse circle explicit', { m, color }); await aiCreateCircle(Number(m[1]), Number(m[2]), Number(m[3]), color, canvasId); return; }
-    const mE = c.match(/(ellipse|oval).*?x\s*(\d+)\s*,\s*y\s*(\d+)\s*.*?width\s*(\d+)\s*.*?height\s*(\d+)/);
-    if (mE) { const x = Number(mE[2]); const y = Number(mE[3]); const w = Number(mE[4]); const h = Number(mE[5]); const col = (c.match(/(red|blue|green|purple|black|white|lime|cyan|magenta)/) || [])[1] || 'lime'; debugLog('queue', 'parse ellipse explicit', { x, y, w, h, col }); await aiCreateEllipse(x, y, w, h, col, canvasId); return; }
-    // Fallback: parse shorthand without x/y: "oval width 240 height 120 lime"
-    const mE2 = c.match(/(ellipse|oval).*?width\s*(\d+)\s*.*?height\s*(\d+)/);
-    if (mE2) { const w = Number(mE2[2]); const h = Number(mE2[3]); const center = aiGetViewportCenter(); const x = Math.max(0, Math.round(center.x - w / 2)); const y = Math.max(0, Math.round(center.y - h / 2)); const col = (c.match(/(red|blue|green|purple|black|white|lime|cyan|magenta)/) || [])[1] || 'lime'; debugLog('queue', 'parse ellipse center fallback', { x, y, w, h, col }); await aiCreateEllipse(x, y, w, h, col, canvasId); return; }
-  }
-  // Circle phrasing like "make a green circle 600 pixels across" (diameter)
-  if (c.includes('circle') && (c.includes('across') || c.includes('diameter') || c.includes('wide'))) {
-    const color = (c.match(/(red|blue|green|purple|black|white)/) || [])[1] || 'lime';
-    const dMatch = c.match(/(\d+)\s*(px|pixels)?\s*(across|diameter|wide)/);
-    if (dMatch) {
-      const diameter = Number(dMatch[1]);
-      const radius = Math.max(1, Math.round(diameter / 2));
-      const center = aiGetViewportCenter();
-      const x = Math.max(0, Math.round(center.x - radius));
-      const y = Math.max(0, Math.round(center.y - radius));
-      debugLog('queue', 'parse circle diameter fallback', { x, y, radius, color });
-      await aiCreateCircle(x, y, radius, color, canvasId);
-      return;
-    }
-  }
-  // Minimal circle phrasing without size: use default diameter centered
-  if (c.includes('circle') && !c.match(/\d+/)) {
-    const color = (c.match(/(red|blue|green|purple|black|white)/) || [])[1] || 'lime';
-    const diameter = CANVAS_CONFIG.DEFAULT_CIRCLE_DIAMETER;
-    const radius = Math.max(1, Math.round(diameter / 2));
-    const center = aiGetViewportCenter();
-    const x = Math.max(0, Math.round(center.x - radius));
-    const y = Math.max(0, Math.round(center.y - radius));
-    debugLog('queue', 'parse circle default diameter', { x, y, radius, color });
-    await aiCreateCircle(x, y, radius, color, canvasId);
-    return;
-  }
-  if (c.startsWith('create text') || c.startsWith('add text')) {
-    const m = c.match(/text\s+"([^"]+)".*?x\s*(\d+)\s*,\s*y\s*(\d+)/) || c.match(/text.*?x\s*(\d+)\s*,\s*y\s*(\d+)/);
-    if (m) { const text = m[1] || 'Text'; debugLog('queue', 'parse text explicit', { text }); await aiCreateText(text, Number(m[m.length-2]), Number(m[m.length-1]), 16, '#000', canvasId); return; }
-  }
-  if (c.startsWith('arrange horizontal')) {
-    const ids = await aiGetObjectsByDescription(cmd, canvasId);
-    if (ids.length > 0) { debugLog('queue', 'parse arrange horizontal', ids); await aiArrangeHorizontal(ids, 16, canvasId); }
-    return;
-  }
-  if (c.startsWith('arrange vertical')) {
-    const ids = await aiGetObjectsByDescription(cmd, canvasId);
-    if (ids.length > 0) { debugLog('queue', 'parse arrange vertical', ids); await aiArrangeVertical(ids, 16, canvasId); }
-    return;
-  }
-  if (c.startsWith('arrange grid')) {
-    const ids = await aiGetObjectsByDescription(cmd, canvasId);
-    if (ids.length > 0) { debugLog('queue', 'parse arrange grid', ids); await aiArrangeGrid(ids, undefined, 16, canvasId); }
-    return;
-  }
-  if (c.startsWith('distribute') && c.includes('horizontal')) {
-    const ids = await aiGetObjectsByDescription(cmd, canvasId);
-    if (ids.length > 2) { debugLog('queue', 'parse distribute horizontal', ids); await aiDistributeEvenly(ids, 'horizontal', canvasId); }
-    return;
-  }
-  if (c.startsWith('distribute') && c.includes('vertical')) {
-    const ids = await aiGetObjectsByDescription(cmd, canvasId);
-    if (ids.length > 2) { debugLog('queue', 'parse distribute vertical', ids); await aiDistributeEvenly(ids, 'vertical', canvasId); }
-    return;
-  }
-  if (c.startsWith('rotate')) {
-    const degMatch = c.match(/(-?\d+)\s*degree/);
-    const degrees = degMatch ? Number(degMatch[1]) : NaN;
-    const ids = await aiGetObjectsByDescription(cmd, canvasId);
-    if (!isNaN(degrees)) {
-      for (const id of ids) { debugLog('queue', 'parse rotate', { id, degrees }); await aiRotateObject(id, degrees, canvasId); }
-    }
-    return;
-  }
-  if (c.startsWith('resize')) {
-    const ids = await aiGetObjectsByDescription(cmd, canvasId);
-    const wMatch = c.match(/width\s*(\d+)/);
-    const hMatch = c.match(/height\s*(\d+)/);
-    const rMatch = c.match(/radius\s*(\d+)/);
-    const width = wMatch ? Number(wMatch[1]) : undefined;
-    const height = hMatch ? Number(hMatch[1]) : undefined;
-    const radius = rMatch ? Number(rMatch[1]) : undefined;
-    for (const id of ids) {
-      if (radius && !width && !height) {
-        const d = radius * 2;
-        debugLog('queue', 'parse resize radius', { id, radius });
-        await aiResizeObject(id, d, d, canvasId);
-      } else if (width && height) {
-        debugLog('queue', 'parse resize width/height', { id, width, height });
-        await aiResizeObject(id, width, height, canvasId);
-      } else if (width) {
-        // Keep height same by setting width and mirroring to width (approx); without object read, set height = width for square-ish
-        debugLog('queue', 'parse resize width only', { id, width });
-        await aiResizeObject(id, width, width, canvasId);
-      } else if (height) {
-        debugLog('queue', 'parse resize height only', { id, height });
-        await aiResizeObject(id, height, height, canvasId);
-      }
-    }
-    return;
-  }
-  if (c.startsWith('move')) {
-    const ids = await aiGetObjectsByDescription(cmd, canvasId);
-    const m = c.match(/x\s*(\d+)\s*,\s*y\s*(\d+)/);
-    if (m && ids.length > 0) {
-      const [_, xs, ys] = m;
-      const x = Number(xs); const y = Number(ys);
-      for (const id of ids) { debugLog('queue', 'parse move', { id, x, y }); await aiMoveObject(id, x, y, canvasId); }
-    }
-    return;
-  }
-  if (c.startsWith('help')) {
-    const help = [
-      'Create rectangle x 100, y 200, width 150, height 100 red',
-      'Create circle x 400, y 300, radius 60 blue',
-      'Create text "Hello" x 500, y 350',
-      'Arrange horizontal red rectangles',
-      'Distribute vertical circles',
-      'Rotate red rectangles 45 degrees',
-      'Resize blue circle radius 120',
-      'Move red rectangles to x 300, y 300',
-      'Undo the last 3'
-    ].join(' • ');
-    await postAIMessage(canvasId, help);
-    return;
-  }
-  if (c.includes("what's on the canvas") || c.includes('whats on the canvas') || c.includes('what is on the canvas') || c.includes('list objects')) {
-    const objects = await aiGetCanvasState(canvasId);
-    const summary = objects.map(o => `${o.type}#${o.id.slice(0,6)} @ (${o.x},${o.y})`).slice(0, 20).join(' • ');
-    await postAIMessage(canvasId, summary || 'Canvas is empty.');
-    return;
-  }
-  if (c.startsWith('undo the last three') || c.startsWith('undo last three')) {
-    await undoLastNCommands(canvasId, 3);
-    return;
-  }
-  if (c.startsWith('undo the last') || c.startsWith('undo last')) {
-    const m = c.match(/undo\s+(the\s+)?last\s+(\d+)/);
-    if (m) {
-      await undoLastNCommands(canvasId, Number(m[2]));
-    } else {
-      await undoLastCommand(canvasId);
-    }
-    return;
-  }
-  if (c.startsWith('delete')) {
-    const ids = await aiGetObjectsByDescription(cmd, canvasId);
-    for (const id of ids) {
-      debugLog('queue', 'parse delete', { id });
-      await aiDeleteObject(id, canvasId);
-    }
-    return;
-  }
-  // Fallback: no-op for MVP
-}
+// Legacy regex parser removed: deterministic single-planner flow is used instead.
+// (no-op placeholder removed)
 
 export async function startQueueProcessor(canvasId: string): Promise<void> {
   // Simple distributed lease/lock to ensure a single active processor per canvas
@@ -833,12 +684,17 @@ export async function startQueueProcessor(canvasId: string): Promise<void> {
     g.__AI_QUEUE_STARTED__[canvasId] = true;
   } catch {}
   const PROCESSOR_ID = g.__AI_QUEUE_PROCESSOR_ID__ || ((g.__AI_QUEUE_PROCESSOR_ID__ = `${Math.random().toString(36).slice(2)}-${Date.now()}`));
-  const LEASE_TTL_MS = 15000;
-  const HEARTBEAT_MS = 5000;
+  const LEASE_TTL_MS = 60000;
+  const HEARTBEAT_MS = 30000;
+  let leaseBackoffMs = 0;
+  let leaseBackoffUntil = 0;
+  const MAX_BACKOFF_MS = 120000; // 2 minutes
+  let hb: any = null; // heartbeat interval (renew-only)
   // Use a concrete document under the `lease` subcollection to ensure an even-segment path
   const leaseRef = doc(db, `commandQueue/${canvasId}/lease/lock`);
 
   async function tryAcquireLease(): Promise<boolean> {
+    if (Date.now() < leaseBackoffUntil) return false;
     try {
       const ok = await runTransaction(db, async (tx) => {
         const snap = await tx.get(leaseRef);
@@ -856,13 +712,20 @@ export async function startQueueProcessor(canvasId: string): Promise<void> {
         }
         return false;
       });
+      // success: reset backoff
+      leaseBackoffMs = 0;
+      leaseBackoffUntil = 0;
       return ok === true;
     } catch (e) {
+      // backoff with jitter on error (likely 429)
+      leaseBackoffMs = Math.min(MAX_BACKOFF_MS, Math.max(5000, leaseBackoffMs * 2 || 5000));
+      leaseBackoffUntil = Date.now() + leaseBackoffMs + Math.floor(Math.random() * 1000);
       return false;
     }
   }
 
   async function renewLeaseIfOwner(): Promise<boolean> {
+    if (Date.now() < leaseBackoffUntil) return false;
     try {
       const snap = await getDoc(leaseRef);
       const now = Date.now();
@@ -870,14 +733,19 @@ export async function startQueueProcessor(canvasId: string): Promise<void> {
         const data = snap.data() as any;
         if (data.holderId === PROCESSOR_ID) {
           await setDoc(leaseRef, { holderId: PROCESSOR_ID, expiresAt: now + LEASE_TTL_MS, updatedAt: now });
+          leaseBackoffMs = 0; leaseBackoffUntil = 0;
           return true;
         }
       }
-    } catch {}
+    } catch {
+      leaseBackoffMs = Math.min(MAX_BACKOFF_MS, Math.max(5000, leaseBackoffMs * 2 || 5000));
+      leaseBackoffUntil = Date.now() + leaseBackoffMs + Math.floor(Math.random() * 1000);
+    }
     return false;
   }
 
   async function hasLease(): Promise<boolean> {
+    if (Date.now() < leaseBackoffUntil) return false;
     try {
       const snap = await getDoc(leaseRef);
       const now = Date.now();
@@ -885,28 +753,43 @@ export async function startQueueProcessor(canvasId: string): Promise<void> {
       const data = snap.data() as any;
       return data.holderId === PROCESSOR_ID && Number(data.expiresAt) > now;
     } catch {
+      leaseBackoffMs = Math.min(MAX_BACKOFF_MS, Math.max(5000, leaseBackoffMs * 2 || 5000));
+      leaseBackoffUntil = Date.now() + leaseBackoffMs + Math.floor(Math.random() * 1000);
       return false;
     }
   }
 
-  // Background heartbeat to maintain or attempt to acquire the lease
-  const hb = setInterval(async () => {
-    const ok = await renewLeaseIfOwner();
-    if (!ok) {
-      await tryAcquireLease();
-    }
-  }, HEARTBEAT_MS);
+  // (heartbeat will be started after we acquire the lease; renew-only)
 
-  // Attempt initial lease before processing
-  await tryAcquireLease();
-  // Per-processor guard to avoid double-synth fallbacks for the same command id
-  const synthesizedForCommand = new Set<string>();
+  // Attempt initial lease; proceed regardless so onSnapshot can acquire reactively when work arrives
+  let hasInitialLease = await tryAcquireLease();
+  if (hasInitialLease && !hb) {
+    hb = setInterval(async () => {
+      try {
+        if (typeof document !== 'undefined' && (document as any).hidden) return;
+        if (Date.now() < leaseBackoffUntil) return;
+        await renewLeaseIfOwner(); // renew-only; no acquire attempts here
+      } catch {}
+    }, HEARTBEAT_MS);
+  }
+  // Seed pronoun memory from recent command history (persisted across reloads)
+  try {
+    const cmds = await getLastNCommands(canvasId, 10);
+    const withCreates = cmds.find(c => Array.isArray(c.objectsCreated) && c.objectsCreated.length > 0);
+    if (withCreates && withCreates.objectsCreated) {
+      rememberSelection(withCreates.objectsCreated);
+      debugLog('queue', 'seeded pronoun memory from history', { ids: withCreates.objectsCreated });
+    }
+  } catch {}
+  // Per-processor guard (legacy synthesis removed)
+  // const synthesizedForCommand = new Set<string>();
 
   // One-time cleanup of stale completed/failed commands that missed auto-removal (e.g., processor not running)
   async function cleanupStaleCommands(): Promise<void> {
     const now = Date.now();
     const FAILED_TTL_MS = 10000;
     const COMPLETE_TTL_MS = 5000;
+    const EXEC_TTL_MS = 30000; // 30s watchdog
     const ref = collection(db, `commandQueue/${canvasId}/commands`);
     try {
       const snapFailed = await getDocs(query(ref, where('status', '==', 'failed')));
@@ -926,48 +809,69 @@ export async function startQueueProcessor(canvasId: string): Promise<void> {
         }
       }
     } catch (e) { debugError('queue', 'cleanup complete status scan', e); }
+    try {
+      const snapExec = await getDocs(query(ref, where('status', '==', 'executing')));
+      for (const d of snapExec.docs) {
+        const ts = Number((d.data() as any)?.timestamp || 0);
+        if (now - ts > EXEC_TTL_MS) {
+          try {
+            await updateDoc(d.ref, { status: 'failed', errorMessage: 'Watchdog timeout', timestamp: now });
+          } catch (e) {
+            debugError('queue', 'cleanup mark failed (executing)', { id: d.id, error: e });
+          }
+        }
+      }
+    } catch (e) { debugError('queue', 'cleanup executing status scan', e); }
   }
 
   // Fire and forget; no need to await
   cleanupStaleCommands();
+  // Periodic watchdog to clean stale items
+  const cleanupInterval = setInterval(cleanupStaleCommands, 15000);
 
   const ref = collection(db, `commandQueue/${canvasId}/commands`);
   onSnapshot(query(ref, where('status', '==', 'queued'), orderBy('timestamp', 'asc'), limit(1)), async (snap) => {
     debugLog('queue', 'snapshot size', snap.size);
     const next = snap.docs[0];
     if (!next) return;
-    // Ensure we currently hold the lease; otherwise ignore this tick
     if (!(await hasLease())) {
-      // Opportunistically try to acquire the lease when work arrives
       const acquired = await tryAcquireLease();
       if (!acquired) {
         debugLog('queue', 'ignored queued item: no lease held');
         return;
       }
       debugLog('queue', 'acquired lease on snapshot tick');
+      if (!hb) {
+        hb = setInterval(async () => {
+          try {
+            if (typeof document !== 'undefined' && (document as any).hidden) return;
+            if (Date.now() < leaseBackoffUntil) return;
+            await renewLeaseIfOwner();
+          } catch {}
+        }, HEARTBEAT_MS);
+      }
     }
+
     const id = next.id;
+    const data = next.data() as any;
+    const command = String(data?.command || '');
+
     try {
-      // Set typing meta true while executing
-      try { await setDoc(doc(db, `chats/${canvasId}/meta/typing`), { isTyping: true, updatedAt: Date.now() }); } catch {}
-      debugLog('queue', 'processing', { id, data: next.data() });
+      try { await setDoc(doc(db, `chats/${canvasId}/meta/typing`), { isTyping: true, updatedAt: Date.now() }); } catch (_e) {}
+      debugLog('queue', 'processing', { id, data });
       await setStatus(canvasId, id, 'executing');
-      const { command } = next.data() as any;
-      const startedAt = Date.now();
-      // Post a lightweight placeholder while processing
       await postAIMessage(canvasId, 'Working on it…');
       rememberMessage(command);
-      // Feature flag: allow full tool-calling pipeline
+
       const USE_TOOL_CALLING = (window as any)?.USE_TOOL_CALLING === true || true;
-      // Classify → route
       let shouldAck = true;
       const anywhere = /\banywhere\b/i.test(command);
-      const visibleSummary = await buildVisibleSummary(canvasId);
       const classification = await classifyCommand(command);
 
       if (USE_TOOL_CALLING) {
         try {
-          const reply = await handleUserMessageWithTools(command, canvasId, []);
+          const persisted = await loadPersistedContext(canvasId, 25);
+          const reply = await handleUserMessageWithTools(command, canvasId, persisted);
           const safe = (reply.content || '').replace(/```[\s\S]*?```/g, '').trim();
           const executed = Array.isArray(reply.commandIds) && reply.commandIds.length > 0;
           const hasErrors = Array.isArray(reply.errors) && reply.errors.length > 0;
@@ -976,148 +880,87 @@ export async function startQueueProcessor(canvasId: string): Promise<void> {
               await postAIMessage(canvasId, `Some operations failed: ${reply.errors!.join(' • ')}`, reply.commandIds || []);
             }
             await postAIMessage(canvasId, safe || '', reply.commandIds || []);
-            shouldAck = false; // handled via tool-calling; skip fallback
-          } else {
-            // No tools executed; fall back to normal pipeline for deterministic handling
-            debugLog('queue', 'tool-calling produced no tools; falling back');
+            shouldAck = false;
           }
         } catch (e) {
-          // If tool-calling fails, fall back to the normal pipeline below
           debugError('queue', 'tool-calling failed; falling back', e);
         }
       }
 
       if (USE_TOOL_CALLING && shouldAck === false) {
         await setStatus(canvasId, id, 'complete');
-        // Ensure typing flag is cleared even on early return
-        try { await setDoc(doc(db, `chats/${canvasId}/meta/typing`), { isTyping: false, updatedAt: Date.now() }); } catch {}
-        // Auto-remove after 5s
+        try { await setDoc(doc(db, `chats/${canvasId}/meta/typing`), { isTyping: false, updatedAt: Date.now() }); } catch (_e) {}
         setTimeout(async () => { debugLog('queue', 'deleting processed command', { id }); await deleteDoc(doc(db, `commandQueue/${canvasId}/commands`, id)); }, 5000);
         return;
       }
+
+      if (pendingPlansByCanvas[canvasId] && classification !== 'complex') {
+        const decision = await classifyYesNo(command);
+        const pending = pendingPlansByCanvas[canvasId];
+        if (decision === 'yes' && pending) {
+          for (const step of pending.steps) {
+            const normalized = { action: step.tool, parameters: step.args } as any;
+            await executeNormalized(canvasId, normalized, pending.commandText, !anywhere);
+          }
+          delete pendingPlansByCanvas[canvasId];
+          shouldAck = true;
+        } else if (decision === 'no') {
+          delete pendingPlansByCanvas[canvasId];
+          await postAIMessage(canvasId, 'Okay, I will discard that request.');
+          shouldAck = false;
+        }
+      }
+
       if (classification === 'conversational') {
         try {
           const reply = await chatComplete(command);
           const safe = (reply || '').replace(/```[\s\S]*?```/g, '').trim();
           await postAIMessage(canvasId, safe || '');
-        } catch {
+        } catch (_e) {
           await postAIMessage(canvasId, '');
         }
         shouldAck = false;
       } else if (classification === 'complex') {
-        const steps = await planSteps(canvasId, command, visibleSummary);
-        if (steps && steps.length > 0) {
-          const createdThisCommand: string[] = [];
-          for (const step of steps) {
-            const exec = await executeNormalized(canvasId, step as any, command, !anywhere);
-            if (Array.isArray(exec.createdIds)) {
-              for (const id of exec.createdIds) createdThisCommand.push(id);
-            }
-          }
-          if (createdThisCommand.length > 1) {
-            const lower = (command || '').toLowerCase();
-            const isVertical = /\b(vertical|column)\b/.test(lower);
-            const isHorizontal = /\b(horizontal|row|in a row)\b/.test(lower);
-            const isLoginForm = /\b(login form|form)\b/.test(lower);
-            const isNavBar = /\b(navigation bar|nav bar|navbar)\b/.test(lower);
-            const isCard = /\b(card layout|card)\b/.test(lower);
-            const m = lower.match(/(\d{1,4})\s*(px|pixels)?\s*(apart|spacing)?/);
-            const spacing = m ? Math.max(1, Math.min(1000, Number(m[1]) || 16)) : 16;
-            try {
-              if (isVertical) {
-                await aiArrangeVertical(createdThisCommand, spacing, canvasId);
-              } else if (isHorizontal) {
-                await aiArrangeHorizontal(createdThisCommand, spacing, canvasId);
-              } else if (isLoginForm || isCard) {
-                await aiArrangeVertical(createdThisCommand, spacing, canvasId);
-              } else if (isNavBar) {
-                await aiArrangeHorizontal(createdThisCommand, spacing, canvasId);
-              }
-            } catch {}
-            // Log an aggregated command so undo can delete the whole set
-            try { await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'batchCreate', parameters: { source: 'planner', command }, objectsCreated: createdThisCommand, status: 'success' }); } catch {}
-          } else {
-            // Deterministic fallback for nav bar if planner produced too few creates
-            const lower = (command || '').toLowerCase();
-            const isNavBar = /\b(navigation bar|nav bar|navbar)\b/.test(lower);
-            if (isNavBar) {
-              if (synthesizedForCommand.has(id)) {
-                debugLog('queue', 'navbar fallback skipped (already synthesized for command)', { id });
-              } else {
-                synthesizedForCommand.add(id);
-              const m = lower.match(/(\d{1,4})\s*(px|pixels)?\s*(apart|spacing)?/);
-              const spacing = m ? Math.max(1, Math.min(1000, Number(m[1]) || 16)) : 24;
-              // Support variable counts like "with 6 items" or "with ten items"
-              const countMatch = lower.match(/with\s+(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\s+(item|items)/);
-              const wordToNum: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
-              const raw = countMatch ? countMatch[1] : '';
-              const parsed = raw && isNaN(Number(raw)) ? (wordToNum[raw] || 4) : Number(raw || 4);
-              const count = Math.max(1, Math.min(10, parsed || 4));
-              const center = aiGetViewportCenter();
-              const labels = Array.from({ length: count }, (_, i) => `Item ${i + 1}`);
-              const ids: string[] = [];
-              for (const label of labels) {
-                const res = await aiCreateText(label, Math.max(0, Math.round(center.x)), Math.max(0, Math.round(center.y)), 16, '#000', canvasId);
-                if (res?.objectId) ids.push(res.objectId);
-              }
-              if (ids.length > 0) {
-                try { await aiArrangeHorizontal(ids, spacing, canvasId); } catch {}
-                try { await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'batchCreate', parameters: { source: 'navbarFallback', count }, objectsCreated: ids, status: 'success' }); } catch {}
-              }
-              }
-            }
-          }
-        } else {
-          // Fall back to normalizer if planning fails
-          const normalized = await normalizeCommand(command, visibleSummary, anywhere);
-          if (normalized && (normalized as any).action === 'clarify') {
-            const clar = normalized as any;
-            await postAIMessage(canvasId, clar.question || 'Could you clarify your request?');
+        const plan = await planActionsSinglePass(command, { maxSteps: 20, requireExplicitCoords: true });
+        if (plan.status === 'too_many') {
+          pendingPlansByCanvas[canvasId] = { createdAt: Date.now(), commandText: command, steps: plan.steps, totalCount: plan.count };
+          await postAIMessage(canvasId, `This request requires ${plan.count} actions (limit is 20). Reply "yes" to execute the first 20 steps, or refine your request.`);
             shouldAck = false;
-          } else if (normalized) {
-            const exec = await executeNormalized(canvasId, normalized as any, command, !anywhere);
-            if (Array.isArray(exec.createdIds) && exec.createdIds.length > 1) {
-              const lower = (command || '').toLowerCase();
-              const isVertical = /\b(vertical|column)\b/.test(lower);
-              const isHorizontal = /\b(horizontal|row|in a row)\b/.test(lower);
-              const m = lower.match(/(\d{1,4})\s*(px|pixels)?\s*(apart|spacing)?/);
-              const spacing = m ? Math.max(1, Math.min(1000, Number(m[1]) || 16)) : 16;
-              try {
-                if (isVertical) {
-                  await aiArrangeVertical(exec.createdIds, spacing, canvasId);
-                } else if (isHorizontal) {
-                  await aiArrangeHorizontal(exec.createdIds, spacing, canvasId);
-                }
-              } catch {}
-            }
-            shouldAck = exec.shouldAck;
-          } else {
-            await executeParsed(canvasId, command);
-          }
-        }
-      } else {
-        // simple (or null): use normalizer → parser fallback
-        const normalized = await normalizeCommand(command, visibleSummary, anywhere);
-        if (normalized && (normalized as any).action === 'clarify') {
-          const clar = normalized as any;
-          await postAIMessage(canvasId, clar.question || 'Could you clarify your request?');
+        } else if (plan.status === 'clarify') {
+          await postAIMessage(canvasId, plan.message || 'Please clarify your request.');
           shouldAck = false;
-        } else if (normalized) {
-          const exec = await executeNormalized(canvasId, normalized as any, command, !anywhere);
-          shouldAck = exec.shouldAck;
-        } else {
-          // If the user asked to undo but nothing to undo, provide explicit message
-          const lower = (command || '').toLowerCase();
-          if (/\bundo\b/.test(lower)) {
-            await postAIMessage(canvasId, 'No previous commands to undo.');
-            shouldAck = false;
-          } else {
-            await executeParsed(canvasId, command);
+        } else if (plan.status === 'invalid') {
+          await postAIMessage(canvasId, 'I could not understand your request. Please rephrase with explicit coordinates and sizes.');
+          shouldAck = false;
+        } else if (plan.status === 'ok') {
+          for (const step of plan.steps) {
+            const normalized = { action: step.tool, parameters: step.args } as any;
+            await executeNormalized(canvasId, normalized, command, !anywhere);
           }
+            shouldAck = true;
+          }
+        } else {
+        const fallbackPlan = await planActionsSinglePass(command, { maxSteps: 20, requireExplicitCoords: true });
+        if (fallbackPlan.status === 'too_many') {
+          pendingPlansByCanvas[canvasId] = { createdAt: Date.now(), commandText: command, steps: fallbackPlan.steps, totalCount: fallbackPlan.count };
+          await postAIMessage(canvasId, `This request requires ${fallbackPlan.count} actions (limit is 20). Reply "yes" to execute the first 20 steps, or refine your request.`);
+            shouldAck = false;
+        } else if (fallbackPlan.status === 'clarify') {
+          await postAIMessage(canvasId, fallbackPlan.message || 'Please clarify your request.');
+          shouldAck = false;
+        } else if (fallbackPlan.status === 'invalid') {
+          await postAIMessage(canvasId, 'I could not understand your request. Please rephrase with explicit coordinates and sizes.');
+          shouldAck = false;
+        } else if (fallbackPlan.status === 'ok') {
+          for (const step of fallbackPlan.steps) {
+            const normalized = { action: step.tool, parameters: step.args } as any;
+            await executeNormalized(canvasId, normalized, command, !anywhere);
+          }
+          shouldAck = true;
         }
       }
+
       await setStatus(canvasId, id, 'complete');
-      // Simple AI reply for now via proxy (not used for tool-calling yet)
       if (shouldAck) {
         try {
           const reply = await chatComplete(`User said: ${command}. If this is a canvas command, simply acknowledge with a brief confirmation (no code, no HTML). Otherwise, answer concisely.`);
@@ -1128,47 +971,35 @@ export async function startQueueProcessor(canvasId: string): Promise<void> {
           await postAIMessage(canvasId, `Done: ${command}`);
         }
       }
-      // Dev-only performance guardrail: warn if above thresholds
-      try {
-        // @ts-ignore vite injects import.meta.env
-        const isDev = typeof import.meta !== 'undefined' && (import.meta as any).env && (import.meta as any).env.DEV;
-        if (isDev) {
-          const elapsedMs = Date.now() - startedAt;
-          const threshold = classification === 'complex' ? 5000 : 2000;
-          if (elapsedMs > threshold) {
-            await postAIMessage(canvasId, `(dev) Slow command: ${Math.round(elapsedMs)}ms (target < ${threshold}ms)`);
-          }
-        }
-      } catch {}
-      // Auto-remove after short delay (5s retention)
+
+      try { await updateDoc(doc(db, `commandQueue/${canvasId}/commands`, id), { timestamp: Date.now() }); } catch (_e) {}
       setTimeout(async () => { debugLog('queue', 'deleting processed command', { id }); await deleteDoc(doc(db, `commandQueue/${canvasId}/commands`, id)); }, 5000);
     } catch (err: any) {
       debugError('queue', 'failed', { id, error: err });
       await setStatus(canvasId, id, 'failed', err?.message || 'Failed');
       await postAIMessage(canvasId, `Failed: ${err?.message || 'Unknown error'}`);
-      // Auto-remove failures after 10s
       setTimeout(async () => {
-        try {
-          await deleteDoc(doc(db, `commandQueue/${canvasId}/commands`, id));
-        } catch (e) {
+        try { await deleteDoc(doc(db, `commandQueue/${canvasId}/commands`, id)); } catch (e) {
           debugError('queue', 'auto-remove failed command delete failed', { id, error: e });
         }
       }, 10000);
+    } finally {
+      try { await setDoc(doc(db, `chats/${canvasId}/meta/typing`), { isTyping: false, updatedAt: Date.now() }); } catch (_e) {}
     }
-    // Clear typing meta at end of processing
-    try { await setDoc(doc(db, `chats/${canvasId}/meta/typing`), { isTyping: false, updatedAt: Date.now() }); } catch {}
   });
 
-  // Cleanup on unload to avoid sticky lease
+  // Cleanup on unload/visibilitychange to avoid sticky lease and unnecessary load
   try {
-    window.addEventListener('beforeunload', async () => {
-      clearInterval(hb);
-      // Let another client take over quickly by expiring lease
+    const cleanupFn = async () => {
+      if (hb) { clearInterval(hb); hb = null; }
+      clearInterval(cleanupInterval);
       try {
         await setDoc(leaseRef, { holderId: PROCESSOR_ID, expiresAt: Date.now() - 1, updatedAt: Date.now() });
-      } catch {}
-    });
-  } catch {}
+      } catch (_e) {}
+    };
+    window.addEventListener('beforeunload', cleanupFn);
+    document.addEventListener('visibilitychange', () => { if ((document as any).hidden) cleanupFn(); });
+  } catch (_e) {}
 }
 
 

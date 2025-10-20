@@ -276,7 +276,35 @@ npx vitest
 
 ### Selection & Bounds
 - Selection-by-description: simple rules (type + normalized color + rough location).
+- PR7 Structured Selectors (advanced): deterministic selection with a structured selector object. Supports:
+  - Regions: quadrants (topLeft/topRight/bottomLeft/bottomRight), halves (top/bottom/left/right), thirds (leftThird/middleX/rightThird, topThird/middleY/bottomThird), and `middleThird` intersection.
+  - Proximity: `near: { x?, y?, radius? }` ranks by distance (defaults to viewport center if x/y omitted); optional radius filters.
+  - Rotation filters: ranges `{ gt|gte|lt|lte|between }` or `{ about: degrees, tolerance?: number }` (default ±5°).
+  - Size filters: `width`/`height` ranges (same operators as rotation ranges).
+  - Text filter: `textContains` substring match for text objects.
+  - Count limiting: `count` number or `'all'`.
+  - Direct IDs: `ids` short-circuits resolution when provided.
+  - Natural-language fallback via `description`.
 - Bounds: validation-first. No silent clamping; invalid positions/sizes return errors with guidance.
+
+Examples:
+
+```ts
+// Closest object to center
+{ near: {}, count: 1 }
+
+// Top-left quadrant rectangles
+{ type: 'rectangle', region: 'topLeft' }
+
+// Middle-third area (both axes middle)
+{ region: 'middleThird' }
+
+// Objects about 90 degrees
+{ rotation: { about: 90 } }
+
+// Rectangles 140–210px wide
+{ type: 'rectangle', width: { between: [140, 210] } }
+```
 
 ### Deployment
 Build and deploy to Vercel:

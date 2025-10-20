@@ -11,6 +11,7 @@ import {
   MessageInput,
   TypingIndicator
 } from "@chatscope/chat-ui-kit-react";
+import { Card, CardHeader, CardContent } from '@mui/material';
 
 interface ChatMessage {
   id: string;
@@ -22,7 +23,7 @@ interface ChatMessage {
   timestamp: number;
 }
 
-export function ChatWindow({ canvasId, userId, displayName }: { canvasId: string; userId: string; displayName: string }) {
+export function ChatWindow({ canvasId, userId, displayName, height }: { canvasId: string; userId: string; displayName: string; height?: number | string }) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [isTyping, setIsTyping] = useState(false);
   const unsubRef = useRef<() => void>();
@@ -74,30 +75,35 @@ export function ChatWindow({ canvasId, userId, displayName }: { canvasId: string
   };
 
   return (
-    <div style={{ height: 360, position: "relative" }}>
-      <MainContainer>
-        <ChatContainer>
-          <MessageList typingIndicator={isTyping ? <TypingIndicator content="AI is typing…" /> : undefined}>
-            {messages.map(m => (
-              <Message
-                key={m.id}
-                model={{
-                  message: m.message,
-                  direction: m.isAI ? 'incoming' : 'outgoing',
-                  sender: m.displayName,
-                  position: 'single'
-                }}
+    <Card variant="outlined" sx={{ height: height ?? 360, display: 'flex', flexDirection: 'column' }}>
+      <CardHeader title="Chat" sx={{ pb: 0.5 }} />
+      <CardContent sx={{ pt: 1, flex: 1, display: 'flex', minHeight: 0 }}>
+        <div style={{ position: 'relative', flex: 1, minHeight: 0 }}>
+          <MainContainer>
+            <ChatContainer>
+              <MessageList typingIndicator={isTyping ? <TypingIndicator content="AI is typing…" /> : undefined}>
+                {messages.map(m => (
+                  <Message
+                    key={m.id}
+                    model={{
+                      message: m.message,
+                      direction: m.isAI ? 'incoming' : 'outgoing',
+                      sender: m.displayName,
+                      position: 'single'
+                    }}
+                  />
+                ))}
+              </MessageList>
+              <MessageInput
+                placeholder="Type a message (Enter to send, Shift+Enter for newline)"
+                attachButton={false}
+                onSend={send}
               />
-            ))}
-          </MessageList>
-          <MessageInput
-            placeholder="Type a message (Enter to send, Shift+Enter for newline)"
-            attachButton={false}
-            onSend={send}
-          />
-        </ChatContainer>
-      </MainContainer>
-    </div>
+            </ChatContainer>
+          </MainContainer>
+        </div>
+      </CardContent>
+    </Card>
   );
 }
 

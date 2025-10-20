@@ -1,10 +1,12 @@
-import { StrictMode } from 'react'
+import { StrictMode, useMemo } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Provider } from 'react-redux'
 import { store } from './store'
 import './index.css'
 import App from './App.tsx'
 import { setDebugEnabled, setDebugScopes } from './store/debugSlice'
+import { ThemeProvider, createTheme, CssBaseline } from '@mui/material'
+import useMediaQuery from '@mui/material/useMediaQuery'
 // Dev-only: read ?debug=1&scopes=a,b,c to enable scoped logging globally
 try {
   const params = new URLSearchParams(window.location.search)
@@ -19,10 +21,23 @@ try {
   }
 } catch {}
 
+function ThemedApp() {
+  const prefersDarkMode = useMediaQuery('(prefers-color-scheme: dark)')
+  const theme = useMemo(() => createTheme({
+    palette: { mode: prefersDarkMode ? 'dark' : 'light' }
+  }), [prefersDarkMode])
+  return (
+    <ThemeProvider theme={theme}>
+      <CssBaseline />
+      <App />
+    </ThemeProvider>
+  )
+}
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <Provider store={store}>
-      <App />
+      <ThemedApp />
     </Provider>
   </StrictMode>,
 )

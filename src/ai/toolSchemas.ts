@@ -13,7 +13,7 @@ export const toolSchemas = [
           height: { type: 'number' },
           fill: { type: 'string' }
         },
-        required: ['x', 'y', 'width', 'height', 'fill']
+        required: []
       }
     }
   },
@@ -31,7 +31,7 @@ export const toolSchemas = [
           height: { type: 'number' },
           fill: { type: 'string' }
         },
-        required: ['x', 'y', 'width', 'height', 'fill']
+        required: []
       }
     }
   },
@@ -48,7 +48,7 @@ export const toolSchemas = [
           radius: { type: 'number' },
           fill: { type: 'string' }
         },
-        required: ['x', 'y', 'radius', 'fill']
+        required: []
       }
     }
   },
@@ -66,7 +66,7 @@ export const toolSchemas = [
           fontSize: { type: 'number' },
           fill: { type: 'string' }
         },
-        required: ['text', 'x', 'y', 'fontSize', 'fill']
+        required: []
       }
     }
   },
@@ -79,6 +79,7 @@ export const toolSchemas = [
         type: 'object',
         properties: {
           objectId: { type: 'string' },
+          selector: { type: 'object', description: 'Structured selector for choosing objects' },
           x: { type: 'number' },
           y: { type: 'number' }
         },
@@ -95,10 +96,11 @@ export const toolSchemas = [
         type: 'object',
         properties: {
           objectId: { type: 'string' },
+          selector: { type: 'object', description: 'Structured selector for choosing objects' },
           width: { type: 'number' },
           height: { type: 'number' }
         },
-        required: ['objectId', 'width', 'height']
+        required: ['width', 'height']
       }
     }
   },
@@ -111,9 +113,10 @@ export const toolSchemas = [
         type: 'object',
         properties: {
           objectId: { type: 'string' },
+          selector: { type: 'object', description: 'Structured selector for choosing objects' },
           radius: { type: 'number' }
         },
-        required: ['objectId', 'radius']
+        required: ['radius']
       }
     }
   },
@@ -126,9 +129,10 @@ export const toolSchemas = [
         type: 'object',
         properties: {
           objectId: { type: 'string' },
+          selector: { type: 'object', description: 'Structured selector for choosing objects' },
           fontSize: { type: 'number' }
         },
-        required: ['objectId', 'fontSize']
+        required: ['fontSize']
       }
     }
   },
@@ -141,9 +145,10 @@ export const toolSchemas = [
         type: 'object',
         properties: {
           objectId: { type: 'string' },
+          selector: { type: 'object' },
           degrees: { type: 'number' }
         },
-        required: ['objectId', 'degrees']
+        required: ['degrees']
       }
     }
   },
@@ -155,9 +160,10 @@ export const toolSchemas = [
       parameters: {
         type: 'object',
         properties: {
-          objectId: { type: 'string' }
+          objectId: { type: 'string' },
+          selector: { type: 'object', description: 'Structured selector for choosing objects' }
         },
-        required: ['objectId']
+        required: []
       }
     }
   },
@@ -172,7 +178,7 @@ export const toolSchemas = [
           objectIds: { type: 'array', items: { type: 'string' } },
           spacing: { type: 'number' }
         },
-        required: ['objectIds', 'spacing']
+        required: ['objectIds']
       }
     }
   },
@@ -187,7 +193,7 @@ export const toolSchemas = [
           objectIds: { type: 'array', items: { type: 'string' } },
           spacing: { type: 'number' }
         },
-        required: ['objectIds', 'spacing']
+        required: ['objectIds']
       }
     }
   },
@@ -241,6 +247,20 @@ export const toolSchemas = [
           description: { type: 'string' }
         },
         required: ['description']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'getObjectsBySelector',
+      description: 'Select objects using a structured selector object',
+      parameters: {
+        type: 'object',
+        properties: {
+          selector: { type: 'object', description: 'Structured selector for choosing objects' }
+        },
+        required: ['selector']
       }
     }
   },

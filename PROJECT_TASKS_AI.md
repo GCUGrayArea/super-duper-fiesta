@@ -164,3 +164,24 @@ Aligned with PRD_AI.md and decisions provided. Priority: Start with Section 11 (
    - [x] Auto-size width/height to content on Enter/blur; sync persisted.
  - [x] Documentation
    - [x] README updated with PR6 enhancements.
+
+### PR7 – Scope and Tasks
+- Coding
+  - Persist AI-relevant conversation context using `chats/main/messages` as source of truth; window last 25 messages; exclude purely conversational content across sessions.
+  - Persist last selection/pronoun memory across reloads using recent `aiCommands.objectsCreated` and recent AI-relevant messages; resolve “it/they/them/those” after refresh.
+  - Load persisted context/selection on startup and thread into `handleUserMessageWithTools`, normalizer, and planner; cap context window and continue redacting text fields in logs.
+  - Advanced selection engine (deterministic, speed-first for ~1K objects):
+    - Quantifiers and superlatives: largest/smallest N; “top 3/any 2”.
+    - Spatial regions: quadrants/halves; “near/closest to center/(x,y)” with radius.
+    - Property filters: width/height ranges, zIndex order, rotation ranges.
+    - Text filters: match by text content (substring/case-insensitive).
+    - Ordering and tie-break rules with stable, deterministic results.
+  - Allow LLM-proposed structured selectors: extend normalizer to emit selector objects; validate and execute via the selection engine with safe fallbacks.
+  - Documentation: update README with PR7 context persistence, structured selectors, supported advanced selection phrases, and limits.
+- Testing
+  - Unit: save/load of AI-relevant context window; pronoun resolution across reloads.
+  - Unit: selection engine specs for quantifiers, quadrants/halves, proximity, size/zIndex/rotation ranges, text-content match; ordering/tie-break determinism.
+  - Integration: “Create a red rectangle” → reload → “Make it bigger” targets the same object.
+  - Integration: advanced selectors like “Select the three largest rectangles in the top-left quadrant” and “Delete all text near the center” operate on correct IDs and sync.
+  - Performance: selection runs within target timings on ~1K objects; no UI regressions.
+  - Regression: existing PR4–PR6 tests continue to pass (selection/undo/arrangement/chat/queue).

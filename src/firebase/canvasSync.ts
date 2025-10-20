@@ -8,6 +8,10 @@ import {
   DocumentSnapshot,
   Unsubscribe,
   serverTimestamp,
+  collection,
+  getDocs,
+  writeBatch,
+  deleteDoc,
 } from 'firebase/firestore';
 import { db } from './config';
 import { debugLog, debugError } from '../utils/debug';
@@ -24,6 +28,14 @@ import { CanvasDocument, CanvasObject } from '../types/canvas';
 // Canvas document reference helper
 function getCanvasDocRef(canvasId: string) {
   return doc(db, 'canvases', canvasId);
+}
+
+// V2: Per-object subcollection helpers
+function getObjectsCollectionRef(canvasId: string) {
+  return collection(db, 'canvases', canvasId, 'objects');
+}
+function getObjectDocRef(canvasId: string, objectId: string) {
+  return doc(db, 'canvases', canvasId, 'objects', objectId);
 }
 
 /**
@@ -161,17 +173,20 @@ export async function updateObjectInCanvas(
     const docRef = getCanvasDocRef(canvasId);
     const snap = await getDoc(docRef);
     const current = snap.exists() ? (snap.data().objects || []) as CanvasObject[] : [];
-    const updatedObjects = current.map(obj => {
-      if (obj.id === objectId) {
-        return {
-          ...obj,
-          ...updates,
-          updatedAt: Date.now(),
-          lastModifiedBy: userId,
-        } as CanvasObject;
-      }
-      return obj;
-    });
+    const idx = current.findIndex(obj => obj.id === objectId);
+    if (idx === -1) {
+      throw new Error('Object not found');
+    }
+    const updatedObjects = current.map(obj => (
+      obj.id === objectId
+        ? ({
+            ...obj,
+            ...updates,
+            updatedAt: Date.now(),
+            lastModifiedBy: userId,
+          } as CanvasObject)
+        : obj
+    ));
     await updateCanvasObjects(canvasId, updatedObjects, userId);
   } catch (error) {
     debugError('sync', 'Error updating object in canvas:', error);
@@ -282,5 +297,110 @@ export async function ensureCanvasExists(
   } catch (error) {
     debugError('sync', 'Error ensuring canvas exists:', error);
     throw error;
+  }
+}
+
+/**
+ * V2: List all canvas objects from subcollection
+ */
+export async function listCanvasObjectsV2(canvasId: string): Promise<CanvasObject[]> {
+  const colRef = getObjectsCollectionRef(canvasId);
+  const snap = await getDocs(colRef);
+  return snap.docs.map(d => d.data() as CanvasObject);
+}
+
+/**
+ * V2: Subscribe to the objects subcollection
+ */
+export function subscribeToCanvasObjectsV2(
+  canvasId: string,
+  onUpdate: (objects: CanvasObject[]) => void,
+  onError?: (error: Error) => void
+): Unsubscribe {
+  const colRef = getObjectsCollectionRef(canvasId);
+  return onSnapshot(
+    colRef,
+    async (snap) => {
+      const objs = snap.docs.map(d => d.data() as CanvasObject);
+      onUpdate(objs);
+    },
+    (error) => {
+      debugError('sync', 'Objects subscription error (v2):', error);
+      if (onError) onError(error as any);
+    }
+  );
+}
+
+/**
+ * V2: Upsert single object doc
+ */
+export async function upsertObjectV2(canvasId: string, object: CanvasObject): Promise<void> {
+  await setDoc(getObjectDocRef(canvasId, object.id), object);
+}
+
+/**
+ * V2: Update object doc with partial fields
+ */
+export async function updateObjectV2(
+  canvasId: string,
+  objectId: string,
+  updates: Partial<CanvasObject>,
+  userId: string
+): Promise<void> {
+  await updateDoc(getObjectDocRef(canvasId, objectId), {
+    ...updates,
+    updatedAt: Date.now(),
+    lastModifiedBy: userId,
+  } as any);
+}
+
+/**
+ * V2: Delete object doc
+ */
+export async function deleteObjectV2(canvasId: string, objectId: string, _userId: string): Promise<void> {
+  await deleteDoc(getObjectDocRef(canvasId, objectId));
+}
+
+/**
+ * V2: Batch replace objects via writeBatch (arrange/delete scenarios)
+ */
+export async function batchReplaceObjectsV2(canvasId: string, nextObjects: CanvasObject[], _userId: string): Promise<void> {
+  const colRef = getObjectsCollectionRef(canvasId);
+  const snap = await getDocs(colRef);
+  const nextIds = new Set<string>(nextObjects.map(o => o.id));
+  const batch = writeBatch(db);
+  // Upsert all next objects
+  for (const obj of nextObjects) {
+    batch.set(getObjectDocRef(canvasId, obj.id), obj);
+  }
+  // Prune removed objects
+  for (const d of snap.docs) {
+    if (!nextIds.has(d.id)) {
+      batch.delete(d.ref);
+    }
+  }
+  await batch.commit();
+}
+
+/**
+ * V2: Idempotent migration from legacy array to subcollection
+ */
+export async function migrateCanvasToV2(canvasId: string): Promise<void> {
+  try {
+    const docRef = getCanvasDocRef(canvasId);
+    const docSnap = await getDoc(docRef);
+    const legacyObjects: CanvasObject[] = docSnap.exists() ? ((docSnap.data() as any).objects || []) : [];
+    const currentV2 = await getDocs(getObjectsCollectionRef(canvasId));
+    const hasV2 = currentV2.size > 0;
+    if (!hasV2 && legacyObjects.length > 0) {
+      debugLog('sync', 'migrating legacy array -> v2 subcollection', { canvasId, count: legacyObjects.length });
+      const batch = writeBatch(db);
+      for (const obj of legacyObjects) {
+        batch.set(getObjectDocRef(canvasId, obj.id), obj);
+      }
+      await batch.commit();
+    }
+  } catch (e) {
+    debugError('sync', 'migration to v2 failed', e);
   }
 }

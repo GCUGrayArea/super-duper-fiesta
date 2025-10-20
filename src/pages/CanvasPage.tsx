@@ -9,6 +9,17 @@ import { usePresence, useCursorTracking } from '../hooks';
 // import { getComplementaryColor } from '../utils/colorUtils';
 import { CANVAS_CONFIG } from '../types/canvas';
 import { startQueueProcessor } from '../ai/queueProcessor';
+import { Box, AppBar, Toolbar, Typography, Avatar, Button, Paper, Stack, Divider, Tooltip } from '@mui/material';
+import DeleteIcon from '@mui/icons-material/Delete';
+import TextFieldsIcon from '@mui/icons-material/TextFields';
+import CropSquareIcon from '@mui/icons-material/CropSquare';
+import CircleIcon from '@mui/icons-material/Circle';
+import SpaceBarIcon from '@mui/icons-material/SpaceBar';
+import ViewWeekIcon from '@mui/icons-material/ViewWeek';
+import GridViewIcon from '@mui/icons-material/GridView';
+import AlignHorizontalCenterIcon from '@mui/icons-material/AlignHorizontalCenter';
+import AlignVerticalCenterIcon from '@mui/icons-material/AlignVerticalCenter';
+import { useEffect, useRef, useState } from 'react';
 
 /**
  * Main canvas application page (protected route)
@@ -111,126 +122,108 @@ export const CanvasPage: React.FC = () => {
     }
   }, [updateActivity]);
 
+  // Auto-resize canvas: observe the paper container size
+  const canvasContainerRef = useRef<HTMLDivElement | null>(null);
+  const [canvasSize, setCanvasSize] = useState<{ width: number; height: number }>({ width: CANVAS_CONFIG.VIEWPORT_WIDTH, height: CANVAS_CONFIG.VIEWPORT_HEIGHT });
+
+  useEffect(() => {
+    const el = canvasContainerRef.current;
+    if (!el) return;
+    const update = () => {
+      const rect = el.getBoundingClientRect();
+      const height = Math.max(200, Math.floor(rect.height));
+      const width = Math.max(300, Math.floor(rect.width));
+      setCanvasSize({ width, height });
+    };
+    update();
+    const ro = new ResizeObserver(() => update());
+    ro.observe(el);
+    window.addEventListener('resize', update);
+    return () => { ro.disconnect(); window.removeEventListener('resize', update); };
+  }, []);
+
 
   return (
-    <div className="min-h-screen bg-gray-100 flex flex-col">
-      {/* Header with user info - Always horizontal */}
-      <header className="bg-white shadow-sm border-b border-gray-200 shrink-0">
-        <div className="w-full px-3 sm:px-4">
-          <div className="flex justify-between items-center h-12 sm:h-14">
-            <div className="flex items-center min-w-0">
-              <h1 className="text-lg sm:text-xl font-semibold text-gray-900 truncate">
-                Collab Canvas
-              </h1>
-            </div>
-            
-            <div className="flex items-center space-x-2 sm:space-x-3 min-w-0">
-              <span className="text-xs sm:text-sm text-gray-700 hidden sm:inline truncate">
-                Welcome, {displayName}
-              </span>
-              <span className="text-xs text-gray-600 inline sm:hidden truncate">
-                {displayName}
-              </span>
-              <div 
-                className="w-6 h-6 sm:w-8 sm:h-8 rounded-full flex items-center justify-center text-white font-medium text-xs sm:text-sm shrink-0"
-                style={{ backgroundColor: user?.color || '#6b7280' }}
-                title={displayName}
-              >
-                {displayName.charAt(0).toUpperCase()}
-              </div>
-              {/* Arrangement Controls moved to floating toolbar (on canvas) */}
-              <Link 
-                to="/logout"
-                className="text-xs sm:text-sm text-gray-500 hover:text-gray-700 shrink-0"
-              >
-                Sign out
-              </Link>
-            </div>
-          </div>
-        </div>
-      </header>
+    <Box display="flex" flexDirection="column" minHeight="100vh">
+      <AppBar position="static" color="default" elevation={1}>
+        <Toolbar sx={{ gap: 2 }}>
+          <Typography variant="h6" sx={{ flexGrow: 1 }} noWrap>
+            Collab Canvas
+          </Typography>
+          <Typography variant="body2" sx={{ display: { xs: 'none', sm: 'block' } }} noWrap>
+            Welcome, {displayName}
+          </Typography>
+          <Avatar sx={{ width: 32, height: 32, bgcolor: user?.color || '#6b7280' }} title={displayName}>
+            {displayName.charAt(0).toUpperCase()}
+          </Avatar>
+          <Button component={Link} to="/logout" size="small">Sign out</Button>
+        </Toolbar>
+      </AppBar>
 
-      {/* Main canvas area */}
-      <main className="flex-1 p-4">
-        <div className="mx-auto">
-          {/* Canvas card overlays both the top toolbar and the arrange column to keep alignment */}
-          <div className="app-three-col">
-            <div className="relative bg-white rounded-lg shadow-sm border border-gray-200 p-2 sm:p-4">
-              {/* Inline toolbar pinned to the canvas card (top-left) */}
-              <div className="toolbar-inline absolute top-2 left-2 z-[70] bg-white/95 border border-gray-200 rounded-md shadow px-3 py-1">
-                <button onClick={handleAddText} className="arrange-button" title="Create Text">Create Text</button>
-                <button onClick={handleAddRectangle} className="arrange-button" title="Create Rectangle">Create Rect</button>
-                <button onClick={handleAddCircle} className="arrange-button" title="Create Circle">Create Circle</button>
-                <span style={{ display: 'inline-block', width: 1, height: 20, backgroundColor: '#e5e7eb' }} />
-                <button onClick={handleDeleteSelected} className="arrange-button" title="Delete Selected">Delete</button>
-              </div>
-              <Canvas 
-                width={CANVAS_CONFIG.VIEWPORT_WIDTH}
-                height={CANVAS_CONFIG.VIEWPORT_HEIGHT}
-                onNotification={addNotification}
-                onMouseMove={handleMouseMove}
-                onMouseLeave={handleMouseLeave}
-                onUserActivity={updateActivity}
-              />
-              {/* Arrange toolbar row under the canvas */}
-              <div className="mt-2">
-                <div className="arrange-row bg-white/95 border border-gray-200 rounded-md shadow px-2 py-1">
-                  <button onClick={() => callAndActivity('canvasArrangeHorizontal')} className="arrange-button" title="Arrange Horizontal">Horiz</button>
-                  <button onClick={() => callAndActivity('canvasArrangeVertical')} className="arrange-button" title="Arrange Vertical">Vert</button>
-                  <button onClick={() => callAndActivity('canvasArrangeGrid')} className="arrange-button" title="Arrange Grid">Grid</button>
-                  <button onClick={() => callAndActivity('canvasDistributeHorizontal')} className="arrange-button" title="Distribute Horizontally">Dist H</button>
-                  <button onClick={() => callAndActivity('canvasDistributeVertical')} className="arrange-button" title="Distribute Vertically">Dist V</button>
-                </div>
-              </div>
-            </div>
-            {/* Presence column */}
-            <div className="flex flex-col gap-3">
-              <PresenceList title="Presence" />
-            </div>
-            {/* Chat + Queue column */}
-            <div className="flex flex-col gap-3">
-              <div className="h-[420px]">
-                <ChatWindow canvasId={params.canvasId || 'main'} userId={user?.uid || 'anonymous'} displayName={displayName} />
-              </div>
-              <CommandQueue canvasId={params.canvasId || 'main'} />
-            </div>
-          </div>
-          
-          {/* Instructions */}
-          <div className="mt-4 text-center text-sm text-gray-500">
-            <p>
-              Click "Add Rectangle" to create shapes • Drag to pan • Scroll to zoom • Click shapes to select • Shift-click to multi-select • Alt-drag to marquee select
-            </p>
-            <p className="mt-1">
-              Commands apply to visible objects by default — add <span className="font-medium">"anywhere"</span> to include off‑screen items.
-            </p>
-            {/* TEMP: Example chat commands for testing (remove if noisy) */}
-            <div className="mt-2 text-xs text-gray-500">
-              <div className="font-medium">Examples (for testing):</div>
-              <div>• Create rectangle x 100, y 200, width 150, height 100 red</div>
-              <div>• Create circle x 400, y 300, radius 60 blue</div>
-              <div>• Create text "Hello World" x 500, y 350</div>
-              <div>• Arrange horizontal red rectangles</div>
-              <div>• Arrange vertical text</div>
-              <div>• Arrange grid blue circles</div>
-              <div>• Distribute horizontal rectangles</div>
-              <div>• Delete red rectangles</div>
-              <div>• Rotate red rectangles 45 degrees</div>
-              <div>• Resize blue circle radius 120</div>
-              <div>• Resize text width 200 height 60</div>
-              <div>• Undo the last 3</div>
-            </div>
-            {/* END TEMP */}
-          </div>
-        </div>
-      </main>
-      
-      {/* Notification Overlay */}
+      <Box component="main" sx={{ p: 2, flex: 1, overflow: 'auto' }}>
+        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'minmax(0, 4fr) minmax(300px, 1.4fr)' }, gap: 2, alignItems: 'stretch' }}>
+          {/* Left: Canvas and toolbars (approx 80%) */}
+          <Box>
+            <Paper variant="outlined" sx={{ position: 'relative', p: 2, height: { xs: 'auto', sm: 'calc(100vh - 120px)' }, minHeight: 360 }}>
+              {/* Create/Delete toolbar at top-left of canvas card */}
+              <Stack direction="row" spacing={1} sx={{ position: 'absolute', top: 8, left: 8, zIndex: 10, bgcolor: 'background.paper', p: 1, borderRadius: 1, boxShadow: 1, border: '1px solid', borderColor: 'divider' }}>
+                <Tooltip title="Create Text"><Button size="small" variant="outlined" startIcon={<TextFieldsIcon />} onClick={handleAddText}>Text</Button></Tooltip>
+                <Tooltip title="Create Rectangle"><Button size="small" variant="outlined" startIcon={<CropSquareIcon />} onClick={handleAddRectangle}>Rect</Button></Tooltip>
+                <Tooltip title="Create Circle"><Button size="small" variant="outlined" startIcon={<CircleIcon />} onClick={handleAddCircle}>Circle</Button></Tooltip>
+                <Divider flexItem orientation="vertical" />
+                <Tooltip title="Delete Selected"><Button size="small" color="error" variant="outlined" startIcon={<DeleteIcon />} onClick={handleDeleteSelected}>Delete</Button></Tooltip>
+              </Stack>
+
+              {/* Vertical arrange toolbar at far left of canvas area */}
+              <Stack spacing={1} sx={{ position: 'absolute', top: 64, left: 8, zIndex: 9, bgcolor: 'background.paper', p: 1, borderRadius: 1, boxShadow: 1, border: '1px solid', borderColor: 'divider' }}>
+                <Tooltip title="Arrange Horizontal"><Button size="small" variant="outlined" startIcon={<SpaceBarIcon />} onClick={() => callAndActivity('canvasArrangeHorizontal')}>Horizontal</Button></Tooltip>
+                <Tooltip title="Arrange Vertical"><Button size="small" variant="outlined" startIcon={<ViewWeekIcon />} onClick={() => callAndActivity('canvasArrangeVertical')}>Vertical</Button></Tooltip>
+                <Tooltip title="Arrange Grid"><Button size="small" variant="outlined" startIcon={<GridViewIcon />} onClick={() => callAndActivity('canvasArrangeGrid')}>Grid</Button></Tooltip>
+                <Tooltip title="Distribute Horizontally"><Button size="small" variant="outlined" startIcon={<AlignHorizontalCenterIcon />} onClick={() => callAndActivity('canvasDistributeHorizontal')}>Dist H</Button></Tooltip>
+                <Tooltip title="Distribute Vertically"><Button size="small" variant="outlined" startIcon={<AlignVerticalCenterIcon />} onClick={() => callAndActivity('canvasDistributeVertical')}>Dist V</Button></Tooltip>
+              </Stack>
+
+              {/* Canvas fills the card */}
+              <Box sx={{ height: { xs: 480, sm: '100%' } }} ref={canvasContainerRef}>
+                <Canvas 
+                  width={canvasSize.width}
+                  height={canvasSize.height}
+                  onNotification={addNotification}
+                  onMouseMove={handleMouseMove}
+                  onMouseLeave={handleMouseLeave}
+                  onUserActivity={updateActivity}
+                />
+              </Box>
+            </Paper>
+          </Box>
+
+          {/* Right column: Presence + Chat + Queue */}
+          <Box>
+            <Stack spacing={2} sx={{ height: { xs: 'auto', sm: 'calc(100vh - 120px)' } }}>
+              <Box sx={{ minHeight: { md: '12%' } }}>
+                <PresenceList title="Presence" />
+              </Box>
+              <Box sx={{ flex: 1, minHeight: 0 }}>
+                <ChatWindow
+                  canvasId={params.canvasId || 'main'}
+                  userId={user?.uid || 'anonymous'}
+                  displayName={displayName}
+                  height="100%"
+                />
+              </Box>
+              <Box sx={{ minHeight: { md: '12%' } }}>
+                <CommandQueue canvasId={params.canvasId || 'main'} />
+              </Box>
+            </Stack>
+          </Box>
+        </Box>
+      </Box>
+
       <NotificationOverlay
         notifications={notifications}
         onDismiss={dismissNotification}
       />
-    </div>
+    </Box>
   );
 };
 
