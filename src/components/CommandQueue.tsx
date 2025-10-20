@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react';
-import { collection, onSnapshot, orderBy, query } from 'firebase/firestore';
+import { useEffect, useMemo, useState } from 'react';
+import { collection, onSnapshot, orderBy, query, where } from 'firebase/firestore';
 import { db } from '../firebase/config';
+import { calculateUserColor } from '../utils/colorHash';
+import { Card, CardHeader, CardContent, List, ListItem, ListItemAvatar, Avatar, ListItemText, Chip, Typography } from '@mui/material';
 
 interface QueuedCommand {
   id: string;
@@ -18,7 +20,9 @@ export function CommandQueue({ canvasId }: { canvasId: string }) {
 
   useEffect(() => {
     const ref = collection(db, `commandQueue/${canvasId}/commands`);
-    const q = query(ref, orderBy('timestamp', 'asc'));
+    // Show queued, executing, and failed; keep oldest at the top since this list sits under the chat.
+    // If the component is ever moved above the chat, reverse the order to put newest at the top.
+    const q = query(ref, where('status', 'in', ['queued', 'executing', 'failed']), orderBy('timestamp', 'asc'));
     const unsub = onSnapshot(q, (snap) => {
       const items: QueuedCommand[] = snap.docs.map(d => ({ id: d.id, ...(d.data() as any) }));
       setQueue(items);
@@ -26,27 +30,47 @@ export function CommandQueue({ canvasId }: { canvasId: string }) {
     return unsub;
   }, [canvasId]);
 
+  const rows = useMemo(() => queue, [queue]);
+
+  function fromNow(ts: number): string {
+    const diff = Date.now() - (Number(ts) || 0);
+    const s = Math.max(0, Math.floor(diff / 1000));
+    if (s < 60) return `${s}s ago`;
+    const m = Math.floor(s / 60);
+    if (m < 60) return `${m}m ago`;
+    const h = Math.floor(m / 60);
+    return `${h}h ago`;
+  }
+
   return (
-    <div className="bg-white border rounded p-2 text-sm">
-      <div className="font-medium mb-1">AI Command Queue</div>
-      {queue.length === 0 ? (
-        <div className="text-gray-500 text-xs">No pending commands</div>
-      ) : (
-        <ul className="space-y-1">
-          {queue.map(item => (
-            <li key={item.id} className={`flex items-center justify-between px-2 py-1 rounded border ${item.status === 'executing' ? 'bg-yellow-50 border-yellow-200' : item.status === 'failed' ? 'bg-red-50 border-red-200' : 'bg-gray-50 border-gray-200'}`}>
-              <div className="flex-1 min-w-0 pr-2">
-                <div className="truncate"><span className="text-gray-800 font-medium">{item.displayName}</span>: {item.command}</div>
-                {item.status === 'failed' && item.errorMessage && (
-                  <div className="text-[11px] text-red-700 truncate">{item.errorMessage}</div>
-                )}
-              </div>
-              <span className={`text-[11px] shrink-0 ${item.status === 'executing' ? 'text-yellow-700' : item.status === 'failed' ? 'text-red-700' : 'text-gray-700'}`}>{item.status}</span>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
+    <Card variant="outlined">
+      <CardHeader title="AI Command Queue" sx={{ pb: 0.5 }} />
+      <CardContent sx={{ pt: 1 }}>
+        {rows.length === 0 ? (
+          <Typography variant="body2" color="text.secondary">No pending commands</Typography>
+        ) : (
+          <List dense disablePadding>
+            {rows.map(item => (
+              <ListItem key={item.id} alignItems="flex-start" sx={{ px: 0, py: 0.75 }}>
+                <ListItemAvatar>
+                  <Avatar sx={{ width: 24, height: 24, bgcolor: calculateUserColor(item.displayName || item.userId || 'user') }} />
+                </ListItemAvatar>
+                <ListItemText
+                  primaryTypographyProps={{ variant: 'body2', noWrap: true }}
+                  secondaryTypographyProps={{ variant: 'caption' }}
+                  primary={item.command}
+                  secondary={item.status === 'failed' && item.errorMessage ? `Failed: ${item.errorMessage}` : item.displayName}
+                />
+                <Chip size="small" color={item.status === 'failed' ? 'error' : item.status === 'executing' ? 'warning' : 'default'} label={item.status} sx={{ ml: 1 }} />
+                <Typography variant="caption" color="text.secondary" sx={{ ml: 1, whiteSpace: 'nowrap' }}>
+                  {fromNow(item.timestamp)}
+                </Typography>
+              </ListItem>
+            ))}
+          </List>
+        )}
+      </CardContent>
+    </Card>
   );
 }
 

@@ -1,5 +1,5 @@
 import { useEffect, useState, useRef } from 'react';
-import { collection, addDoc, onSnapshot, orderBy, query } from 'firebase/firestore';
+import { collection, addDoc, onSnapshot, orderBy, query, doc } from 'firebase/firestore';
 import { db } from '../firebase/config';
 import { enqueueCommand } from '../ai/queueProcessor';
 import "@chatscope/chat-ui-kit-styles/dist/default/styles.min.css";
@@ -11,6 +11,7 @@ import {
   MessageInput,
   TypingIndicator
 } from "@chatscope/chat-ui-kit-react";
+import { Card, CardHeader, CardContent } from '@mui/material';
 
 interface ChatMessage {
   id: string;
@@ -22,7 +23,7 @@ interface ChatMessage {
   timestamp: number;
 }
 
-export function ChatWindow({ canvasId, userId, displayName }: { canvasId: string; userId: string; displayName: string }) {
+export function ChatWindow({ canvasId, userId, displayName, height }: { canvasId: string; userId: string; displayName: string; height?: number | string }) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [isTyping, setIsTyping] = useState(false);
   const unsubRef = useRef<() => void>();
@@ -34,11 +35,25 @@ export function ChatWindow({ canvasId, userId, displayName }: { canvasId: string
       const items: ChatMessage[] = snap.docs.map(d => ({ id: d.id, ...(d.data() as any) }));
       setMessages(items);
     });
-    return () => unsubRef.current?.();
+    // Subscribe to meta typing flag
+    const metaRef = doc(db, `chats/${canvasId}/meta/typing`);
+    const unsubMeta = onSnapshot(metaRef, (snap) => {
+      const isTyping = !!(snap.data() as any)?.isTyping;
+      setIsTyping(isTyping);
+    });
+    return () => { unsubRef.current?.(); unsubMeta(); };
   }, [canvasId]);
 
   const send = async (raw: string) => {
-    const text = raw.trim();
+    // MessageInput may supply HTML; strip tags to get plain text
+    const text = String(raw || '')
+      .replace(/<[^>]+>/g, ' ') // remove tags
+      .replace(/&nbsp;/g, ' ')
+      .replace(/&amp;/g, '&')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/\s+/g, ' ')
+      .trim();
     if (!text) return;
     const chatRef = collection(db, `chats/${canvasId}/messages`);
     await addDoc(chatRef, {
@@ -49,43 +64,46 @@ export function ChatWindow({ canvasId, userId, displayName }: { canvasId: string
       isAI: false,
       timestamp: Date.now(),
     });
-    // Also enqueue the message as a command for the AI agent
+    // Also enqueue the message as a command for the AI agent (plain text only)
     try {
       await enqueueCommand(canvasId, userId, displayName, text);
     } catch (e) {
       // Best-effort; chat still records even if queue fails
       console.error('Failed to enqueue command:', e);
     }
-    setIsTyping(true);
-    // AI response will be appended by the queue processor later
-    setTimeout(() => setIsTyping(false), 1500);
+    // Typing indicator is driven by meta; no manual timer here
   };
 
   return (
-    <div style={{ height: 360, position: "relative" }}>
-      <MainContainer>
-        <ChatContainer>
-          <MessageList typingIndicator={isTyping ? <TypingIndicator content="AI is typing…" /> : undefined}>
-            {messages.map(m => (
-              <Message
-                key={m.id}
-                model={{
-                  message: m.message,
-                  direction: m.isAI ? 'incoming' : 'outgoing',
-                  sender: m.displayName,
-                  position: 'single'
-                }}
+    <Card variant="outlined" sx={{ height: height ?? 360, display: 'flex', flexDirection: 'column' }}>
+      <CardHeader title="Chat" sx={{ pb: 0.5 }} />
+      <CardContent sx={{ pt: 1, flex: 1, display: 'flex', minHeight: 0 }}>
+        <div style={{ position: 'relative', flex: 1, minHeight: 0 }}>
+          <MainContainer>
+            <ChatContainer>
+              <MessageList typingIndicator={isTyping ? <TypingIndicator content="AI is typing…" /> : undefined}>
+                {messages.map(m => (
+                  <Message
+                    key={m.id}
+                    model={{
+                      message: m.message,
+                      direction: m.isAI ? 'incoming' : 'outgoing',
+                      sender: m.displayName,
+                      position: 'single'
+                    }}
+                  />
+                ))}
+              </MessageList>
+              <MessageInput
+                placeholder="Type a message (Enter to send, Shift+Enter for newline)"
+                attachButton={false}
+                onSend={send}
               />
-            ))}
-          </MessageList>
-          <MessageInput
-            placeholder="Type a message (Enter to send, Shift+Enter for newline)"
-            attachButton={false}
-            onSend={send}
-          />
-        </ChatContainer>
-      </MainContainer>
-    </div>
+            </ChatContainer>
+          </MainContainer>
+        </div>
+      </CardContent>
+    </Card>
   );
 }
 

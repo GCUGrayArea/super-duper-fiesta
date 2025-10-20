@@ -13,7 +13,25 @@ export const toolSchemas = [
           height: { type: 'number' },
           fill: { type: 'string' }
         },
-        required: ['x', 'y', 'width', 'height', 'fill']
+        required: []
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'createEllipse',
+      description: 'Create an ellipse (circle with distinct width/height)',
+      parameters: {
+        type: 'object',
+        properties: {
+          x: { type: 'number' },
+          y: { type: 'number' },
+          width: { type: 'number' },
+          height: { type: 'number' },
+          fill: { type: 'string' }
+        },
+        required: []
       }
     }
   },
@@ -30,7 +48,7 @@ export const toolSchemas = [
           radius: { type: 'number' },
           fill: { type: 'string' }
         },
-        required: ['x', 'y', 'radius', 'fill']
+        required: []
       }
     }
   },
@@ -48,7 +66,7 @@ export const toolSchemas = [
           fontSize: { type: 'number' },
           fill: { type: 'string' }
         },
-        required: ['text', 'x', 'y', 'fontSize', 'fill']
+        required: []
       }
     }
   },
@@ -61,6 +79,7 @@ export const toolSchemas = [
         type: 'object',
         properties: {
           objectId: { type: 'string' },
+          selector: { type: 'object', description: 'Structured selector for choosing objects' },
           x: { type: 'number' },
           y: { type: 'number' }
         },
@@ -72,15 +91,48 @@ export const toolSchemas = [
     type: 'function',
     function: {
       name: 'resizeObject',
-      description: 'Resize an object by width/height (rect/text) or diameter (circles via equal width/height)',
+      description: 'Resize an object by width/height (rect/text). For circles, use resizeCircle.',
       parameters: {
         type: 'object',
         properties: {
           objectId: { type: 'string' },
+          selector: { type: 'object', description: 'Structured selector for choosing objects' },
           width: { type: 'number' },
           height: { type: 'number' }
         },
-        required: ['objectId', 'width', 'height']
+        required: ['width', 'height']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'resizeCircle',
+      description: 'Resize a circle by radius',
+      parameters: {
+        type: 'object',
+        properties: {
+          objectId: { type: 'string' },
+          selector: { type: 'object', description: 'Structured selector for choosing objects' },
+          radius: { type: 'number' }
+        },
+        required: ['radius']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'resizeText',
+      description: 'Resize a text object by fontSize',
+      parameters: {
+        type: 'object',
+        properties: {
+          objectId: { type: 'string' },
+          selector: { type: 'object', description: 'Structured selector for choosing objects' },
+          fontSize: { type: 'number' }
+        },
+        required: ['fontSize']
       }
     }
   },
@@ -93,9 +145,10 @@ export const toolSchemas = [
         type: 'object',
         properties: {
           objectId: { type: 'string' },
+          selector: { type: 'object' },
           degrees: { type: 'number' }
         },
-        required: ['objectId', 'degrees']
+        required: ['degrees']
       }
     }
   },
@@ -107,9 +160,10 @@ export const toolSchemas = [
       parameters: {
         type: 'object',
         properties: {
-          objectId: { type: 'string' }
+          objectId: { type: 'string' },
+          selector: { type: 'object', description: 'Structured selector for choosing objects' }
         },
-        required: ['objectId']
+        required: []
       }
     }
   },
@@ -124,7 +178,7 @@ export const toolSchemas = [
           objectIds: { type: 'array', items: { type: 'string' } },
           spacing: { type: 'number' }
         },
-        required: ['objectIds', 'spacing']
+        required: ['objectIds']
       }
     }
   },
@@ -139,7 +193,7 @@ export const toolSchemas = [
           objectIds: { type: 'array', items: { type: 'string' } },
           spacing: { type: 'number' }
         },
-        required: ['objectIds', 'spacing']
+        required: ['objectIds']
       }
     }
   },
@@ -193,6 +247,20 @@ export const toolSchemas = [
           description: { type: 'string' }
         },
         required: ['description']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'getObjectsBySelector',
+      description: 'Select objects using a structured selector object',
+      parameters: {
+        type: 'object',
+        properties: {
+          selector: { type: 'object', description: 'Structured selector for choosing objects' }
+        },
+        required: ['selector']
       }
     }
   },

@@ -18,6 +18,7 @@ import { CANVAS_CONFIG, Rectangle, Circle, TextObject, isRectangle, isCircle } f
 import { calculateViewportCenter, findOverlappingObjects, createRectangle, createCircle, createText } from '../utils/canvasObjects';
 import { arrangeHorizontal, arrangeVertical, arrangeGrid, distributeEvenly } from '../utils/arrangement';
 import { useCanvasSync } from '../hooks/useCanvasSync';
+import { Chip } from '@mui/material';
 
 interface CanvasProps {
   width?: number;
@@ -59,8 +60,9 @@ export const Canvas: React.FC<CanvasProps> = ({
   const usersWithCursors = useAppSelector(selectUsersWithCursors);
 
   // Phase 4: Canvas sync integration
+  const canvasId = (window as any).__ACTIVE_CANVAS_ID__ || 'main';
   const { isConnected, syncObject, addObject, deleteObject: _deleteFromCanvas, batchUpdateObjects } = useCanvasSync({
-    canvasId: 'main', // Use main canvas for MVP
+    canvasId,
     user: user!,
     enabled: !!user
   });
@@ -240,6 +242,31 @@ export const Canvas: React.FC<CanvasProps> = ({
     }
   }, [dispatch, user, syncObject]);
 
+  // Double-click selection box to auto-size text to fit content
+  const handleTransformerDblClick = useCallback(async () => {
+    if (!user) return;
+    const transformer = transformerRef.current;
+    if (!transformer) return;
+    const nodes = transformer.nodes();
+    if (!nodes || nodes.length !== 1) return;
+    const node = nodes[0] as any;
+    const objectType = node.getAttr('objectType');
+    if (objectType !== 'text') return;
+    const id = node.getAttr('objectId') as string;
+    // Measure natural text size using a temporary Konva.Text instance
+    const textValue: string = typeof node.text === 'function' ? node.text() : (node.attrs?.text || '');
+    const fontSize: number = typeof node.fontSize === 'function' ? node.fontSize() : (node.attrs?.fontSize || 16);
+    const fontFamily: string | undefined = typeof node.fontFamily === 'function' ? node.fontFamily() : node.attrs?.fontFamily;
+    const measurer = new Konva.Text({ text: textValue, fontSize, fontFamily });
+    const rect = measurer.getClientRect();
+    measurer.destroy();
+    const width = Math.max(1, Math.round(rect.width));
+    const height = Math.max(1, Math.round(rect.height));
+    const updates: any = { width, height };
+    dispatch(updateObject({ id, updates, userId: user.uid }));
+    try { await syncObject(id, updates); } catch (e) { console.error('Failed to sync auto-size:', e); }
+  }, [dispatch, syncObject, user]);
+
   // Begin in-place text edit
   const beginTextEdit = useCallback((t: TextObject) => {
     // Compute screen coordinates from world using current stage transform
@@ -251,7 +278,13 @@ export const Canvas: React.FC<CanvasProps> = ({
   const commitTextEdit = useCallback(async () => {
     if (!user || !textEdit) return;
     const { id, value } = textEdit;
-    const updates: any = { text: value };
+    // Measure text to auto-size the box on commit
+    const measurer = new Konva.Text({ text: value, fontSize: 16 });
+    const rect = measurer.getClientRect();
+    measurer.destroy();
+    const width = Math.max(1, Math.round(rect.width));
+    const height = Math.max(1, Math.round(rect.height));
+    const updates: any = { text: value, width, height };
     dispatch(updateObject({ id, updates, userId: user.uid }));
     try { await syncObject(id, updates); } catch (e) { console.error('Failed to sync text edit:', e); }
     setTextEdit(null);
@@ -424,8 +457,13 @@ export const Canvas: React.FC<CanvasProps> = ({
 
     const center = calculateViewportCenter(viewport, width, height);
     const defaultText = 'Text';
-    const textX = center.x; // Place with top-left at center for simplicity
-    const textY = center.y;
+    // Approximate text bounds to center the text box at viewport center
+    const fontSize = CANVAS_CONFIG.DEFAULT_TEXT_FONT_SIZE;
+    const maxWidth = CANVAS_CONFIG.DEFAULT_TEXT_MAX_WIDTH;
+    const approxWidth = Math.min(maxWidth, Math.max(1, Math.round(defaultText.length * fontSize * 0.6)));
+    const approxHeight = Math.max(1, Math.round(fontSize * 1.2));
+    const textX = center.x - approxWidth / 2;
+    const textY = center.y - approxHeight / 2;
 
     try {
       const newText = createText(defaultText, textX, textY, user.uid, objects);
@@ -585,7 +623,7 @@ export const Canvas: React.FC<CanvasProps> = ({
   const sortedObjects = useMemo(() => [...objects].sort((a, b) => a.zIndex - b.zIndex), [objects]);
 
   return (
-    <div className="relative overflow-hidden border border-gray-300 rounded-lg">
+    <div className="relative overflow-hidden border border-gray-300 rounded-lg" style={{ backgroundColor: '#f6f6f6' }}>
       <Stage
         ref={node => { stageRef.current = node as any; }}
         width={width}
@@ -676,7 +714,11 @@ export const Canvas: React.FC<CanvasProps> = ({
                 fontSize={t.fontSize}
                 fill={t.fill}
                 rotation={t.rotation}
-                onDblClick={() => beginTextEdit(t)}
+                onDblClick={(e: any) => {
+                  // Only trigger edit when double-clicking inside glyph area, not Transformer
+                  const target = e?.target as any;
+                  if (target && target.className === 'Text') beginTextEdit(t);
+                }}
                 listening
               />
             );
@@ -695,6 +737,7 @@ export const Canvas: React.FC<CanvasProps> = ({
               return newBox;
             }}
             onTransformEnd={handleTransformEnd}
+            onDblClick={handleTransformerDblClick}
           />
           {isMarquee && marqueeStart && marqueeEnd && (
             <Rect
@@ -744,15 +787,11 @@ export const Canvas: React.FC<CanvasProps> = ({
         </div>
       )}
 
-      <div className="absolute top-2 left-2 bg-black bg-opacity-50 text-white text-xs px-2 py-1 rounded z-[60]">
-        Viewport: {Math.round(viewport.x)}, {Math.round(viewport.y)} | Zoom: {Math.round(viewport.zoom * 100)}%
+      <div className="absolute top-2 left-2 z-[60]">
+        <Chip size="small" label={`Viewport: ${Math.round(viewport.x)}, ${Math.round(viewport.y)} | Zoom: ${Math.round(viewport.zoom * 100)}%`} />
       </div>
-      <div className={`absolute top-2 right-2 px-2 py-1 rounded text-xs font-medium z-[60] ${
-        isConnected 
-          ? 'bg-green-100 text-green-800 border border-green-200' 
-          : 'bg-red-100 text-red-800 border border-red-200'
-      }`}>
-        {isConnected ? '🟢 Synced' : '🔴 Offline'}
+      <div className="absolute top-2 right-2 z-[60]">
+        <Chip size="small" color={isConnected ? 'success' : 'error'} label={isConnected ? 'Synced' : 'Offline'} />
       </div>
     </div>
   );

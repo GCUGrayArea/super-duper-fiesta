@@ -15,12 +15,15 @@ import {
 import { CanvasObject } from '../types/canvas';
 import {
   loadCanvas,
-  subscribeToCanvas,
-  updateCanvasObjects,
-  addObjectToCanvas,
-  updateObjectInCanvas,
-  deleteObjectFromCanvas,
-  ensureCanvasExists
+  ensureCanvasExists,
+  // V2 APIs
+  migrateCanvasToV2,
+  listCanvasObjectsV2,
+  subscribeToCanvasObjectsV2,
+  upsertObjectV2,
+  updateObjectV2,
+  deleteObjectV2,
+  batchReplaceObjectsV2,
 } from '../firebase/canvasSync';
 import {
   shouldSyncObjectChanges,
@@ -83,15 +86,24 @@ export function useCanvasSync({
       
       // Ensure canvas exists in Firestore
       await ensureCanvasExists(canvasId, user.uid);
+      // One-time idempotent migration to V2 subcollection
+      await migrateCanvasToV2(canvasId);
       
-      // Load initial canvas state
-      const canvas = await loadCanvas(canvasId);
-      if (canvas && !initialLoadRef.current) {
-        dispatch(replaceObjects(canvas.objects));
+      // Load initial objects (V2 first, fallback to legacy array)
+      let initialObjects: CanvasObject[] = [];
+      try {
+        initialObjects = await listCanvasObjectsV2(canvasId);
+      } catch {}
+      if ((!initialObjects || initialObjects.length === 0)) {
+        const canvas = await loadCanvas(canvasId);
+        initialObjects = canvas?.objects || [];
+      }
+      if (!initialLoadRef.current) {
+        dispatch(replaceObjects(initialObjects));
         
         // Initialize sync state tracking for all objects
         let newSyncState: SyncState = {};
-        for (const obj of canvas.objects) {
+        for (const obj of initialObjects) {
           newSyncState = updateSyncStateTracking(newSyncState, obj);
         }
         dispatch(updateSyncState(newSyncState));
@@ -99,28 +111,21 @@ export function useCanvasSync({
         initialLoadRef.current = true;
       }
       
-      // Set up real-time subscription
-      subscriptionRef.current = subscribeToCanvas(
+      // Set up real-time subscription (V2 subcollection)
+      subscriptionRef.current = subscribeToCanvasObjectsV2(
         canvasId,
-        (updatedCanvas) => {
-          if (updatedCanvas && initialLoadRef.current) {
-            // Merge remote changes with echo prevention
-            dispatch(mergeRemoteObjects({
-              objects: updatedCanvas.objects,
-              currentUserId: user.uid
-            }));
-            
-            // Update sync state for remote objects
-            let newSyncState = { ...syncStateRef.current };
-            for (const obj of updatedCanvas.objects) {
-              // Only update sync state for objects NOT modified by current user (avoid echo)
-              if (obj.lastModifiedBy !== user.uid) {
-                newSyncState = updateSyncStateTracking(newSyncState, obj);
-              }
+        (objects) => {
+          if (!initialLoadRef.current) return;
+          dispatch(mergeRemoteObjects({ objects, currentUserId: user.uid }));
+          // Update sync state for remote objects not modified by current user
+          let newSyncState = { ...syncStateRef.current };
+          for (const obj of objects) {
+            if (obj.lastModifiedBy !== user.uid) {
+              newSyncState = updateSyncStateTracking(newSyncState, obj);
             }
-            dispatch(updateSyncState(newSyncState));
-            dispatch(setSyncTime(Date.now()));
           }
+          dispatch(updateSyncState(newSyncState));
+          dispatch(setSyncTime(Date.now()));
         },
         (error) => {
           console.error('Canvas sync error:', error);
@@ -186,8 +191,8 @@ export function useCanvasSync({
       } as CanvasObject;
 
       if (shouldSyncObjectChanges(lastSyncedObject, updatedObject)) {
-        // Sync to Firestore
-        await updateObjectInCanvas(canvasId, objectId, updates, user.uid, objects);
+        // Sync to Firestore (V2)
+        await updateObjectV2(canvasId, objectId, updates, user.uid);
         
         // Update sync state tracking
         const newSyncState = updateSyncStateTracking(syncStateRef.current, updatedObject);
@@ -207,7 +212,7 @@ export function useCanvasSync({
     if (!enabled || !user || !isConnected) return;
 
     try {
-      await addObjectToCanvas(canvasId, object, objects);
+      await upsertObjectV2(canvasId, object);
       
       // Update sync state tracking
       const newSyncState = updateSyncStateTracking(syncStateRef.current, object);
@@ -226,7 +231,7 @@ export function useCanvasSync({
     if (!enabled || !user || !isConnected) return;
 
     try {
-      await deleteObjectFromCanvas(canvasId, objectId, user.uid, objects);
+      await deleteObjectV2(canvasId, objectId, user.uid);
       
       // Remove from sync state tracking
       const newSyncState = { ...syncStateRef.current };
@@ -246,7 +251,7 @@ export function useCanvasSync({
     if (!enabled || !user || !isConnected || objects.length === 0) return;
 
     try {
-      await updateCanvasObjects(canvasId, objects, user.uid);
+      await batchReplaceObjectsV2(canvasId, objects, user.uid);
       
       // Update sync state for all objects
       let newSyncState: SyncState = {};
@@ -267,7 +272,7 @@ export function useCanvasSync({
   const batchUpdateObjects = useCallback(async (updated: CanvasObject[]) => {
     if (!enabled || !user || !isConnected) return;
     try {
-      await updateCanvasObjects(canvasId, updated, user.uid);
+      await batchReplaceObjectsV2(canvasId, updated, user.uid);
       // Update sync state for updated objects
       let newSyncState: SyncState = { ...syncStateRef.current };
       for (const obj of updated) {

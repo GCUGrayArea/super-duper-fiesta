@@ -16,10 +16,14 @@ export interface AICommandLog {
   previousStates?: { id: string; state: CanvasObject }[];
   status?: 'success' | 'failed';
   errorMessage?: string;
+  // Optional user attribution for user-driven actions (non-AI)
+  userId?: string;
+  source?: 'ai' | 'user';
 }
 
-export async function logAICommand(entry: AICommandLog): Promise<void> {
-  await addDoc(collection(db, 'aiCommands'), entry);
+export async function logAICommand(entry: AICommandLog): Promise<string> {
+  const ref = await addDoc(collection(db, 'aiCommands'), entry);
+  return ref.id;
 }
 
 export async function getLastNCommands(canvasId: string, n: number): Promise<AICommandLog[]> {
@@ -32,6 +36,8 @@ export async function getLastNCommands(canvasId: string, n: number): Promise<AIC
   const snap = await getDocs(q);
   return snap.docs.map(d => ({ id: d.id, ...(d.data() as any) } as AICommandLog));
 }
+
+// Note: User-level undo and user action logging were explored but are out-of-scope for this phase.
 
 async function revertCommand(cmd: AICommandLog): Promise<void> {
   const canvasId = cmd.canvasId;
@@ -79,5 +85,4 @@ export async function undoLastNCommands(canvasId: string, n: number): Promise<bo
   await logAICommand({ canvasId, timestamp: Date.now(), commandType: 'undoLastN', parameters: { n }, status: 'success' });
   return true;
 }
-
 

@@ -168,7 +168,7 @@ graph TB
 This project includes a client-side AI agent that can create and manipulate canvas objects via natural language. The current implementation runs entirely on the client (no Cloud Function queue processor yet) and uses a Vercel serverless proxy for OpenAI chat replies.
 
 ### Key Features
-- Shared chat (`chats/{canvasId}/messages`) with simple AI echo responses after command execution.
+- Shared chat (`chats/{canvasId}/messages`) with AI responses after command execution using tool-calling confirmations.
 - Command queue (`commandQueue/{canvasId}/commands`) processed on the client (FIFO).
 - AI tool wrappers for:
   - Creation: rectangle, circle, text
@@ -176,6 +176,26 @@ This project includes a client-side AI agent that can create and manipulate canv
   - Layout: arrange horizontal/vertical/grid, distribute evenly
   - Queries: get canvas state, select by description, get viewport center
 - AI-only undo (client-side): undo last / undo last N using per-command snapshots in `aiCommands`.
+ - Proxy-only OpenAI usage: all calls route through `/api/openai-proxy` with `gpt-4-turbo`.
+
+#### PR5 Enhancements
+- Typing indicator driven by meta doc: `chats/{canvasId}/meta/typing` with `isTyping` set while the queue is executing.
+- Auto-removal policy: completed commands removed after 5s; failed after 10s.
+- Viewport-aware defaults: tool-created objects center on the current Redux viewport when x/y are omitted.
+- Failure logging: all tool wrapper failures are recorded in `aiCommands` with `status: 'failed'` and `errorMessage`; text parameters are redacted as `[redacted]`.
+- Ellipse support: `createEllipse` exposed to the agent (width/height-based circle variant).
+- Undo UX: when there are no commands to undo, the agent posts "No previous commands to undo." in chat.
+- Complex command defaults: login form, navigation bar, and card layout prompts auto-stack vertically if no explicit layout hint is present.
+
+#### PR6 Enhancements
+- Failure logging coverage: create wrappers now log failures to `aiCommands` with `status: 'failed'` and `errorMessage`.
+- Minimal complex templates: deterministic login form and card layout generation rely on default sizes/colors and are arranged/centered.
+- Navigation bar item counts: "nav bar with N items" supported; items arranged horizontally with spacing extraction.
+- Viewport-centered defaults tests: asserts objects are centered on Redux viewport when x/y omitted.
+- Error handling policy: out-of-bounds and invalid params are rejected with clear errors (no clamping).
+- Text auto-size QoL: double-click a selected text’s selection box to auto-size to content.
+- Dev performance guardrails: debug warnings if simple commands >2s or complex >5s (desktop Chrome). Implemented by `startQueueProcessor` posting a `(dev) Slow command: ...ms` message when thresholds are exceeded.
+- Complex default spacing: when generating complex components (login form, nav bar, card layout) and spacing is not specified, default to 24px between elements (otherwise 16px for general arrangements).
 
 ### Validation & Arrangement Scope
 - Resize validation: minimum geometry sizes enforced (`MIN_GEOMETRY_SIZE`), and world-bounds checks prevent sizes/positions exceeding 5000x5000.
@@ -203,17 +223,20 @@ This project includes a client-side AI agent that can create and manipulate canv
 - `Undo the last 3`
 
 ### OpenAI Proxy
-- Vercel API route: `/api/openai-proxy` (uses `VITE_OPENAI_API_KEY` or `OPENAI_API_KEY`).
-- Client helper: `src/ai/openaiClient.ts` → `chatComplete()`.
-- Tool schema stubs: `src/ai/toolSchemas.ts` (for future function-calling).
+- Vercel API route: `/api/openai-proxy` (non-streaming). Uses `OPENAI_API_KEY`.
+- Client helper: `src/ai/openaiClient.ts` → `chatComplete()`; tool-calling via `src/ai/messageHandler.ts`.
+- Timeout & retries: 10s request timeout with one retry on 429/5xx in `messageHandler`.
+- Tool schemas: `src/ai/toolSchemas.ts` aligned with implemented tools (including `resizeCircle` and `resizeText`).
+- Message handler: `src/ai/messageHandler.ts` → `handleUserMessageWithTools()` returns `{ content, commandIds, errors }`.
+ - Logging: all executed tool calls are written to `aiCommands` with `status` and `errorMessage` when applicable.
 
 ### Undo & Command History
 - Logger: `src/ai/history.ts`
-- Each wrapper logs an entry with `objectsCreated/Modified/Deleted` and `previousStates` for undo.
+- Each wrapper logs an entry with `objectsCreated/Modified/Deleted` and `previousStates` for undo, returning `commandId` linked into chat messages.
 - Queue supports `undo last` and `undo last N`.
 
-### Tool Schemas (for future function-calling)
-`src/ai/toolSchemas.ts` defines schemas for: createRectangle, createCircle, createText, moveObject, resizeObject, rotateObject, deleteObject, arrangeHorizontal, arrangeVertical, arrangeGrid, distributeEvenly, getCanvasState, getObjectsByDescription, getViewportCenter, undoLastCommand, undoLastNCommands, getCommandHistory.
+### Tool Schemas (function-calling)
+`src/ai/toolSchemas.ts` defines schemas for: createRectangle, createCircle, createText, createEllipse, moveObject, resizeObject, resizeCircle, resizeText, rotateObject, deleteObject, arrangeHorizontal, arrangeVertical, arrangeGrid, distributeEvenly, getCanvasState, getObjectsByDescription, getViewportCenter, undoLastCommand, undoLastNCommands, getCommandHistory.
 
 ### Security Rules
 See `firebase.rules` for chat/queue/aiCommands rules. Deploy with:
@@ -228,6 +251,61 @@ npm run dev
 ```
 2) Ensure Firestore rules (`firebase.rules`) are loaded in emulator or deployed.
 
+### Testing
+Run all tests:
+```
+npm test
+```
+or
+```
+npx vitest
+```
+
+- Unit: `__tests__/messageHandler.unit.test.ts` — validates tool-calling flow (no-tool path, createRectangle call, clarify on >3 deletions).
+- Integration: `__tests__/queueProcessor.integration.test.ts` — stubs Firestore and OpenAI proxy; verifies:
+  - Queue lease/lock (single processor via lease doc with TTL/heartbeat)
+  - Typing placeholder (“Working on it…”) during execution
+  - `commandIds` linkage in final AI chat message
+  - Processing completes without errors
+ - Integration: `__tests__/aiSelectionAndUndo.integration.test.ts` — verifies selection-by-description matching and undo snapshots behavior.
+
+### Queue Lease/Lock
+- Lease doc: `commandQueue/{canvasId}/lease`
+- Fields: `holderId`, `expiresAt`, `updatedAt`
+- Policy: 15s TTL, 5s heartbeat. If lease expires, another client may take over.
+
+### Selection & Bounds
+- Selection-by-description: simple rules (type + normalized color + rough location).
+- PR7 Structured Selectors (advanced): deterministic selection with a structured selector object. Supports:
+  - Regions: quadrants (topLeft/topRight/bottomLeft/bottomRight), halves (top/bottom/left/right), thirds (leftThird/middleX/rightThird, topThird/middleY/bottomThird), and `middleThird` intersection.
+  - Proximity: `near: { x?, y?, radius? }` ranks by distance (defaults to viewport center if x/y omitted); optional radius filters.
+  - Rotation filters: ranges `{ gt|gte|lt|lte|between }` or `{ about: degrees, tolerance?: number }` (default ±5°).
+  - Size filters: `width`/`height` ranges (same operators as rotation ranges).
+  - Text filter: `textContains` substring match for text objects.
+  - Count limiting: `count` number or `'all'`.
+  - Direct IDs: `ids` short-circuits resolution when provided.
+  - Natural-language fallback via `description`.
+- Bounds: validation-first. No silent clamping; invalid positions/sizes return errors with guidance.
+
+Examples:
+
+```ts
+// Closest object to center
+{ near: {}, count: 1 }
+
+// Top-left quadrant rectangles
+{ type: 'rectangle', region: 'topLeft' }
+
+// Middle-third area (both axes middle)
+{ region: 'middleThird' }
+
+// Objects about 90 degrees
+{ rotation: { about: 90 } }
+
+// Rectangles 140–210px wide
+{ type: 'rectangle', width: { between: [140, 210] } }
+```
+
 ### Deployment
 Build and deploy to Vercel:
 ```
@@ -235,3 +313,16 @@ npm run build
 npm run deploy
 ```
 Refer to `DEPLOYMENT.md` for details.
+
+## Phase 6 – PR3 UI and Agent Notes
+
+- Layout updates:
+  - Canvas card with pinned top-left Create/Delete toolbar (compact, bordered buttons).
+  - Arrange controls rendered as a single row directly beneath the canvas card.
+  - Presence list and AI command queue use toast-like cards with avatars, borders, and small timestamps.
+  - Chat remains in the right column; presence and queue update in real time.
+- Canvas visibility: canvas card uses a light blue background during development to make bounds obvious.
+- Queue retention: completed items are removed after ~5s; failed after ~10s; UI shows queued/executing/failed.
+- OpenAI model: client tool-calling and acknowledgements now use `gpt-4-turbo` through `/api/openai-proxy`.
+- Indexing note: if Firestore complains about the queue query (status-in + orderBy), add a composite index or fall back to client-side filtering.
+

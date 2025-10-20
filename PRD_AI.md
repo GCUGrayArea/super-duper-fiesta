@@ -212,8 +212,8 @@ getCommandHistory(): AICommand[]
   * Failed commands removed from queue with error indicator.
 
 * **Canvas boundary constraints:**
-  * AI never attempts to create objects outside canvas bounds (0-5000 on both axes).
-  * If user requests position outside bounds, AI adjusts to nearest valid position and notifies user.
+  * AI validates inputs against canvas bounds (0-5000 on both axes).
+  * If user requests an out-of-bounds position or size, the AI returns a clear error and requests correction (no silent clamping).
 
 ### **3.7 Real-Time Synchronization**
 
@@ -463,6 +463,8 @@ interface AICommand {
 | **AI-Assisted Design** | AI suggests improvements, generates design variations, or provides design feedback. Phase 6 focuses on command execution only. |
 | **Voice Commands** | Speech-to-text input for AI commands. Phase 6 uses text chat only. |
 | **Persistent Context** | Conversation context persists across page refreshes. Phase 6 stores context in client-side state only. |
+| **Queue Lease/Lock** | Firestore-based distributed lease/lock to coordinate processors. Current PR uses single-client FIFO; lease/lock is a nice-to-have for future robustness. |
+| **Local User Undo (Ctrl+Z)** | Per-user undo for manual canvas actions (create/move/resize/rotate/delete). Requires logging user actions and revert logic. Not in Phase 6 scope. |
 
 ---
 
@@ -1026,6 +1028,8 @@ Before proceeding to AI integration, verify:
   * Display user-friendly error messages
   * Log errors to console in development
   * Consider retry logic for transient failures
+
+- Note on reducing fallbacks: For critical operations (create/move/resize/rotate/delete/arrange), consider strengthening the system prompt and adding few-shot examples that explicitly demonstrate tool_calls. This can reduce cases where the model replies with text-only (no tools) and triggers the deterministic fallback. Keep the fallback enabled for reliability given the deadline.
 
 ### **11.4 Chat Interface**
 

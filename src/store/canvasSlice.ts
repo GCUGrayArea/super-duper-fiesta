@@ -198,9 +198,10 @@ const canvasSlice = createSlice({
       state.syncState = action.payload;
     },
 
-    // Merge remote objects with local state (with smart echo prevention)
+    // Merge remote objects with local state (with smart echo prevention + cooldown)
     mergeRemoteObjects: (state, action: PayloadAction<{ objects: CanvasObject[]; currentUserId: string }>) => {
-      const { objects: remoteObjects } = action.payload;
+      const { objects: remoteObjects, currentUserId } = action.payload as any;
+      const ECHO_COOLDOWN_MS = 400; // ignore same-user remote echoes within this window
       
       // Create a map of current objects for efficient lookup
       const currentObjectsMap = new Map(state.objects.map(obj => [obj.id, obj]));
@@ -218,9 +219,16 @@ const canvasSlice = createSlice({
           mergedObjects.push(remoteObj);
         } else {
           // EXISTING OBJECT: Apply echo prevention for updates
-          // Always prefer newest updatedAt to avoid disappearing objects due to race
-          const preferRemote = (remoteObj.updatedAt ?? 0) >= (localObj.updatedAt ?? 0);
-          mergedObjects.push(preferRemote ? remoteObj : localObj);
+          const isEcho = remoteObj.lastModifiedBy === currentUserId &&
+            Math.abs((remoteObj.updatedAt ?? 0) - (localObj.updatedAt ?? 0)) <= ECHO_COOLDOWN_MS;
+          if (isEcho) {
+            // Ignore remote echo; keep local to avoid flicker/tug-of-war
+            mergedObjects.push(localObj);
+          } else {
+            // Prefer newer state to avoid disappearing objects due to race
+            const preferRemote = (remoteObj.updatedAt ?? 0) >= (localObj.updatedAt ?? 0);
+            mergedObjects.push(preferRemote ? remoteObj : localObj);
+          }
         }
         
         // Remove from local map (processed)
